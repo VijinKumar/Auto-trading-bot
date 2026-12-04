@@ -26,7 +26,7 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(root) })
         fun label(t: String) = TextView(this).apply { text = t; textSize = 15f; setPadding(0, dp(12), 0, dp(2)) }
         fun btn(t: String, f: () -> Unit) = Button(this).apply { text = t; setOnClickListener { f() } }
-        root.addView(TextView(this).apply { text = "AutoBot Pro V2.0"; textSize = 24f })
+        root.addView(TextView(this).apply { text = "AutoBot Pro V2.2"; textSize = 24f })
         root.addView(label("SIMULATION ONLY. No broker orders. Scores and results are chart estimates."))
         root.addView(btn("1. Allow display over other apps") {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
@@ -47,7 +47,7 @@ class MainActivity : Activity() {
             startActivityForResult(mpm.createScreenCaptureIntent(), req)
         })
         root.addView(btn("Stop bot") { startService(Intent(this, OverlayService::class.java).setAction("STOP")) })
-        root.addView(label("Open Quotex or Pocket Option. Keep the platform, asset, timeframe and expiration labels visible. Tap the gear and drag over the candle area once. Move the floating panel away from chart and labels."))
+        root.addView(label("Open Quotex or Pocket Option. Keep the asset and Timer visible. Chart scanning starts automatically when recognized. Move the panel away from the candles; gear provides optional manual chart selection."))
     }
 
     @Deprecated("Deprecated in Java")
