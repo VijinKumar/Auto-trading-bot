@@ -1,0 +1,40 @@
+package com.vijin.autobot
+
+data class MarketContext(val broker:String,val asset:String,val frame:Int,val expiry:Int)
+object MarketReader {
+    private val unit=Regex("""(?i)(?<![A-Z0-9])(?:([SMH])\s*(\d{1,3})|(\d{1,3})\s*(sec(?:onds?)?|min(?:utes?)?|hours?|[smh]))(?![A-Z0-9])""")
+    private fun duration(s:String):Int? {
+        val clock=Regex("""^\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$""").matchEntire(s)
+        if(clock!=null){
+            val a=clock.groupValues[1].toInt(); val b=clock.groupValues[2].toInt()
+            val c=clock.groupValues[3].toIntOrNull()
+            if(b>=60 || (c!=null && c>=60)) return null
+            return if(c==null) a*60+b else a*3600+b*60+c
+        }
+        val m=unit.find(s)?:return null
+        val n=(m.groupValues[2].ifEmpty{m.groupValues[3]}).toInt()
+        val u=(m.groupValues[1].ifEmpty{m.groupValues[4]}).lowercase()
+        return n*when(u.first()){'h'->3600;'m'->60;else->1}
+    }
+    fun parse(lines:List<String>):MarketContext? {
+        val clean=lines.map{it.trim()}.filter{it.isNotEmpty()}
+        val text=clean.joinToString("\n")
+        val q=Regex("""(?i)\bquotex\b|\bqxbroker\b""").containsMatchIn(text)
+        val p=Regex("""(?i)\bpocket\s*option\b""").containsMatchIn(text)
+        if(q==p)return null
+        val assets=Regex("""(?i)\b([A-Z]{3})\s*/\s*([A-Z]{3})(?:\s+(OTC))?\b""").findAll(text).map{it.groupValues[1].uppercase()+"/"+it.groupValues[2].uppercase()+if(it.groupValues[3].isNotEmpty())" OTC" else ""}.distinct().toList()
+        if(assets.size!=1)return null
+        fun field(label:Regex):Int? {
+            val values=clean.mapIndexedNotNull{i,line->
+                val m=label.find(line)?:return@mapIndexedNotNull null
+                val tail=line.substring(m.range.last+1).trim(' ',':','-')
+                duration(tail).let{if(tail.isBlank())clean.getOrNull(i+1)?.let(::duration) else it}
+            }.distinct()
+            return values.singleOrNull()
+        }
+        val frame=field(Regex("""(?i)^(?:chart\s+)?(?:time\s*frame|candle\s*(?:period|time|interval)|chart\s*period)\b"""))?:return null
+        val expiry=field(Regex("""(?i)^(?:trade\s*)?(?:expir(?:ation|y)|duration|time)\b"""))?:return null
+        if(frame !in 5..3600 || expiry !in 5..3600)return null
+        return MarketContext(if(q)"Quotex" else "Pocket Option",assets.single(),frame,expiry)
+    }
+}
