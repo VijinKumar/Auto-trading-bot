@@ -15,6 +15,9 @@ import android.util.DisplayMetrics
 import android.view.*
 import android.widget.*
 import androidx.core.app.ServiceCompat
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 
 class OverlayService : Service() {
     private lateinit var wm: WindowManager
@@ -34,13 +37,24 @@ class OverlayService : Service() {
     private var wins = 0; private var losses = 0; private var lossRun = 0
     private var inTrade = false; private var tradeCall = false; private var entryY = 0
     private var tradeEnd = 0L; private var cooldown = 0L
-    private var lastSig: Signal? = null
+    private val ocr = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private var busy = false
+    private var market: MarketContext? = null
+    private var candidate: MarketContext? = null
+    private var confirmations = 0
+    private var tradeMarket: MarketContext? = null
+    private var tradeDuration = 0
+    private var unknown = 0
+    private var draws = 0
+    private var resultView: View? = null
+    private lateinit var tvMarket: TextView
+    private lateinit var tvDuration: TextView
 
     private val green = Color.parseColor("#3DDC84")
     private val red = Color.parseColor("#FF4D6D")
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun exp() = prefs.getInt("exp", 15)
+    private fun exp() = tradeDuration
     private fun shape(c: String, r: Int, stroke: String? = null) = GradientDrawable().apply {
         setColor(Color.parseColor(c)); cornerRadius = dp(r).toFloat()
         if (stroke != null) setStroke(dp(1), Color.parseColor(stroke))
@@ -53,6 +67,12 @@ class OverlayService : Service() {
         if (proj != null) return START_NOT_STICKY
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         prefs = getSharedPreferences("cfg", MODE_PRIVATE)
+        wins = prefs.getInt("paperWins", 0); losses = prefs.getInt("paperLosses", 0)
+        draws = prefs.getInt("paperDraws", 0); unknown = prefs.getInt("paperUnknown", 0)
+        lossRun = prefs.getInt("paperLossRun", 0)
+        if (prefs.getBoolean("paperPending", false)) {
+            unknown++; prefs.edit().putBoolean("paperPending", false).putInt("paperUnknown", unknown).apply()
+        }
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("bot", "Bot", NotificationManager.IMPORTANCE_LOW))
         val n = Notification.Builder(this, "bot").setContentTitle("AutoBot running").setSmallIcon(android.R.drawable.ic_media_play).build()
@@ -81,64 +101,93 @@ class OverlayService : Service() {
         }
     }
 
-    private fun analyzeNow(): Signal? {
-        val l = prefs.getInt("cL", 0); val t = prefs.getInt("cT", 0); val r = prefs.getInt("cR", 0); val b = prefs.getInt("cB", 0)
-        if (r - l < 50 || b - t < 50) return null
-        val img = reader?.acquireLatestImage() ?: return lastSig
-        val bmp = try {
+    private fun capture(): Bitmap? {
+        val img = reader?.acquireLatestImage() ?: return null
+        return try {
             val pl = img.planes[0]
             val full = Bitmap.createBitmap(pl.rowStride / pl.pixelStride, img.height, Bitmap.Config.ARGB_8888)
             full.copyPixelsFromBuffer(pl.buffer)
-            val x0 = l.coerceIn(0, img.width - 1); val y0 = t.coerceIn(0, img.height - 1)
-            Bitmap.createBitmap(full, x0, y0, (r - l).coerceAtMost(img.width - x0), (b - t).coerceAtMost(img.height - y0))
+            val cropped = Bitmap.createBitmap(full, 0, 0, img.width, img.height)
+            if (cropped !== full) full.recycle()
+            cropped
         } finally { img.close() }
-        lastSig = ChartAnalyzer.analyze(bmp)
-        return lastSig
+    }
+
+    private fun chart(bmp: Bitmap): Signal? {
+        val l = prefs.getInt("cL", 0); val t = prefs.getInt("cT", 0)
+        val r = prefs.getInt("cR", 0); val b = prefs.getInt("cB", 0)
+        if (l < 0 || t < 0 || r > bmp.width || b > bmp.height || r-l < 50 || b-t < 50) return null
+        val rect = Rect(l,t,r,b)
+        val location = IntArray(2)
+        panel?.getLocationOnScreen(location)
+        val p = panel
+        if (p != null && Rect.intersects(rect, Rect(location[0],location[1],location[0]+p.width,location[1]+p.height))) return null
+        val crop = Bitmap.createBitmap(bmp,l,t,r-l,b-t)
+        return try { ChartAnalyzer.analyze(crop) } finally { if(crop !== bmp) crop.recycle() }
     }
 
     private fun step() {
-        val now = System.currentTimeMillis()
-        val sig = analyzeNow()
-        if (sig == null) {
-            if (!inTrade) tvStatus.text = if (prefs.getInt("cR", 0) - prefs.getInt("cL", 0) < 50) "Tap ⚙ to calibrate" else "Scanning…"
+        if (busy) return
+        val bmp = capture()
+        if (bmp == null) {
+            if (inTrade && SystemClock.elapsedRealtime() >= tradeEnd) settle(null)
+            else if (!inTrade) { candidate=null; confirmations=0; tvStatus.text="Waiting for fresh screen" }
             return
         }
-        ring.score = sig.score
-        val col = if (sig.call) green else red
-        ring.accent = col; bar.color = col
-        tvSig.text = if (sig.call) "▲ CALL" else "▼ PUT"
-        tvSig.setTextColor(col)
-        if (inTrade) {
-            val left = tradeEnd - now
-            bar.progress = 1f - left / (exp() * 1000f)
-            if (left <= 0) finishTrade(sig, now)
-            return
-        }
-        bar.progress = 0f
-        val maxLoss = prefs.getInt("maxLoss", 3)
-        if (lossRun >= maxLoss) { tvStatus.text = "STOPPED: loss limit"; return }
-        if (sig.score >= prefs.getInt("minScore", 85) && now > cooldown) {
-            if (prefs.getBoolean("auto", false)) enter(sig, now)
-            else tvStatus.text = "TAP ${if (sig.call) "BUY" else "SELL"} NOW"
-        } else tvStatus.text = "WAITING FOR SETUP"
+        val capturedAt = SystemClock.elapsedRealtime()
+        busy = true
+        ocr.process(InputImage.fromBitmap(bmp,0))
+            .addOnSuccessListener { recognized ->
+                if (proj == null || calib != null) return@addOnSuccessListener
+                val lines = recognized.textBlocks.flatMap { block -> block.lines.map { it.text } }
+                val ctx = MarketReader.parse(lines)
+                val now = SystemClock.elapsedRealtime()
+                if (now-capturedAt > 2500) { candidate=null; confirmations=0; if(inTrade && now>=tradeEnd) settle(null); return@addOnSuccessListener }
+                if (ctx != null && ctx == candidate) confirmations++ else { candidate=ctx; confirmations=if(ctx==null)0 else 1 }
+                market=if(confirmations>=2)ctx else null
+                tvMarket.text=market?.let { "${it.broker} · ${it.asset}" } ?: "Platform / asset not confirmed"
+                tvDuration.text=market?.let { "Chart ${it.frame}s · Exp ${it.expiry}s" } ?: "Timeframe / expiry unknown"
+                val sig=if(market!=null) chart(bmp) else null
+                if (inTrade) {
+                    if (ctx != tradeMarket || sig==null) { settle(null); return@addOnSuccessListener }
+                    bar.progress=1f-(tradeEnd-now)/(tradeDuration*1000f)
+                    if(now>=tradeEnd) settle(if(now-tradeEnd<=2500) sig else null)
+                    return@addOnSuccessListener
+                }
+                if(sig==null || market==null) { ring.score=0; tvSig.text="WAIT"; tvStatus.text="Show labels / calibrate chart"; return@addOnSuccessListener }
+                ring.score=sig.score
+                val col=if(sig.call)green else red
+                ring.accent=col; bar.color=col
+                tvSig.text=if(sig.call)"▲ CALL" else "▼ PUT"
+                tvSig.setTextColor(col)
+                bar.progress=0f
+                if(lossRun>=prefs.getInt("maxLoss",3).coerceAtLeast(1)) { tvStatus.text="STOPPED: loss limit"; return@addOnSuccessListener }
+                if(sig.score>=prefs.getInt("minScore",90).coerceIn(90,100) && now>=cooldown && resultView==null) enter(sig,market!!,now)
+                else tvStatus.text="WAITING FOR SETUP"
+            }
+            .addOnFailureListener { candidate=null; confirmations=0; market=null; if(inTrade) settle(null); tvStatus.text="OCR unavailable" }
+            .addOnCompleteListener { bmp.recycle(); busy=false }
     }
 
-    private fun enter(sig: Signal, now: Long) {
-        val tap = AutoTapService.instance
-        if (tap == null) { tvStatus.text = "Enable accessibility"; return }
-        val x = prefs.getInt(if (sig.call) "bx" else "sx", 0); val y = prefs.getInt(if (sig.call) "by" else "sy", 0)
-        if (x == 0 && y == 0) { tvStatus.text = "Tap ⚙ to calibrate"; return }
-        tap.tap(x.toFloat(), y.toFloat())
-        inTrade = true; tradeCall = sig.call; entryY = sig.closeY; tradeEnd = now + exp() * 1000L
-        tvStatus.text = if (sig.call) "BUY PLACED" else "SELL PLACED"
+    private fun enter(sig:Signal, ctx:MarketContext, now:Long) {
+        if(inTrade)return
+        inTrade=true; tradeCall=sig.call; entryY=sig.closeY
+        tradeMarket=ctx; tradeDuration=ctx.expiry; tradeEnd=now+tradeDuration*1000L
+        prefs.edit().putBoolean("paperPending",true).apply()
+        tvStatus.text=if(sig.call)"PAPER CALL ACTIVE" else "PAPER PUT ACTIVE"
     }
 
-    private fun finishTrade(sig: Signal, now: Long) {
-        inTrade = false; cooldown = now + 3000
-        val diff = if (tradeCall) entryY - sig.closeY else sig.closeY - entryY
-        val res = when { diff >= 2 -> 1; diff <= -2 -> -1; else -> 0 }
-        if (res == 1) { wins++; lossRun = 0 } else if (res == -1) { losses++; lossRun++ }
-        tvStats.text = "W $wins · L $losses"
+    private fun settle(sig:Signal?) {
+        if(!inTrade)return
+        inTrade=false; cooldown=SystemClock.elapsedRealtime()+5000
+        val diff=if(sig==null)null else if(tradeCall)entryY-sig.closeY else sig.closeY-entryY
+        val res=when { diff==null -> 2; diff>=2 -> 1; diff<=-2 -> -1; else -> 0 }
+        when(res){1->{wins++;lossRun=0};-1->{losses++;lossRun++};0->draws++;else->unknown++}
+        val record=org.json.JSONObject().put("time",System.currentTimeMillis()).put("broker",tradeMarket?.broker).put("asset",tradeMarket?.asset).put("frame",tradeMarket?.frame).put("expiry",tradeDuration).put("direction",if(tradeCall)"CALL" else "PUT").put("result",when(res){1->"EST_WIN";-1->"EST_LOSS";0->"EST_DRAW";else->"UNKNOWN"})
+        val history=runCatching{org.json.JSONArray(prefs.getString("paperHistory","[]") ?: "[]")}.getOrElse{org.json.JSONArray()}
+        history.put(record); while(history.length()>200)history.remove(0)
+        prefs.edit().putBoolean("paperPending",false).putInt("paperWins",wins).putInt("paperLosses",losses).putInt("paperDraws",draws).putInt("paperUnknown",unknown).putInt("paperLossRun",lossRun).putString("paperHistory",history.toString()).apply()
+        tvStats.text="W $wins · L $losses · ? $unknown"
         showResult(res)
     }
 
@@ -149,12 +198,13 @@ class OverlayService : Service() {
             setPadding(dp(28), dp(18), dp(28), dp(18)); background = shape("#F0101A3A", 20, "#88FFFFFF")
         }
         box.addView(TextView(this).apply { text = if (res == 1) "✓" else if (res == -1) "✕" else "="; textSize = 44f; setTextColor(c); gravity = Gravity.CENTER })
-        box.addView(TextView(this).apply { text = if (res == 1) "TRADE WIN" else if (res == -1) "TRADE LOSS" else "DRAW"; textSize = 22f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD })
+        box.addView(TextView(this).apply { text = if (res == 1) "PAPER WIN (EST.)" else if (res == -1) "PAPER LOSS (EST.)" else if(res==2) "UNKNOWN" else "PAPER DRAW (EST.)"; textSize = 22f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD })
         box.addView(TextView(this).apply { text = "${if (tradeCall) "BUY" else "SELL"} · ${exp()} SEC · estimated from chart"; textSize = 12f; setTextColor(Color.LTGRAY) })
         val lp = WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.CENTER }
         wm.addView(box, lp)
-        h.postDelayed({ runCatching { wm.removeView(box) } }, 4000)
+        resultView=box
+        h.postDelayed({ runCatching { wm.removeView(box) }; resultView=null }, 4000)
     }
 
     private fun buildPanel() {
@@ -164,7 +214,7 @@ class OverlayService : Service() {
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun icon(t: String, f: () -> Unit) = TextView(this).apply { text = t; setTextColor(Color.WHITE); textSize = 16f; setPadding(dp(8), 0, dp(8), 0); setOnClickListener { f() } }
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(TextView(this).apply { text = "AutoBot"; setTextColor(Color.parseColor("#D49BFF")); textSize = 13f; typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(TextView(this).apply { text = "AutoBot Pro · PAPER"; setTextColor(Color.parseColor("#D49BFF")); textSize = 13f; typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(icon("⚙") { startCalibration() })
         head.addView(icon("–") { body.visibility = if (body.visibility == View.VISIBLE) View.GONE else View.VISIBLE })
         head.addView(icon("✕") { stopSelf() })
@@ -182,13 +232,15 @@ class OverlayService : Service() {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
         tvSig = TextView(this).apply { text = "SCANNING"; textSize = 22f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }
         col.addView(tvSig)
-        col.addView(TextView(this).apply { text = "${exp()}S"; textSize = 14f; setTextColor(Color.LTGRAY) })
+        tvDuration=TextView(this).apply { text="Timeframe / expiry unknown"; textSize=11f; setTextColor(Color.LTGRAY) }; col.addView(tvDuration)
         row.addView(col)
         bar = BarView(this)
         tvStatus = TextView(this).apply { text = "Tap ⚙ to calibrate"; textSize = 10f; setTextColor(Color.LTGRAY); typeface = Typeface.DEFAULT_BOLD }
-        tvStats = TextView(this).apply { text = "W 0 · L 0"; textSize = 10f; setTextColor(Color.LTGRAY) }
+        tvStats = TextView(this).apply { text = "W $wins · L $losses · ? $unknown"; textSize = 10f; setTextColor(Color.LTGRAY) }
         val foot = LinearLayout(this)
         foot.addView(tvStatus, LinearLayout.LayoutParams(0, -2, 1f)); foot.addView(tvStats)
+        tvMarket=TextView(this).apply { text="Detecting market…"; textSize=12f; setTextColor(Color.LTGRAY) }
+        body.addView(tvMarket)
         body.addView(row)
         body.addView(bar, LinearLayout.LayoutParams(-1, dp(5)).apply { topMargin = dp(8); bottomMargin = dp(4) })
         body.addView(foot)
@@ -198,8 +250,9 @@ class OverlayService : Service() {
     }
 
     private fun startCalibration() {
-        val steps = listOf("Tap the BUY button", "Tap the SELL button", "Drag from chart top-left to bottom-right")
-        var step = 0; var sx = 0f; var sy = 0f
+        if(inTrade || busy)return
+        val steps = listOf("Drag from chart top-left to bottom-right")
+        var step = 2; var sx = 0f; var sy = 0f
         panel?.visibility = View.GONE
         val tv = TextView(this).apply { text = steps[0]; setTextColor(Color.WHITE); textSize = 20f; gravity = Gravity.CENTER; setBackgroundColor(Color.parseColor("#B0000000")) }
         tv.setOnTouchListener { _, e ->
@@ -214,7 +267,7 @@ class OverlayService : Service() {
                             .putInt("cR", maxOf(sx, e.rawX).toInt()).putInt("cB", maxOf(sy, e.rawY).toInt())
                     }
                     ed.apply(); step++
-                    if (step > 2) { wm.removeView(tv); calib = null; panel?.visibility = View.VISIBLE } else tv.text = steps[step]
+                    if (step > 2) { wm.removeView(tv); calib = null; panel?.visibility = View.VISIBLE } else tv.text = steps[0]
                 }
             }
             true
@@ -226,8 +279,10 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         h.removeCallbacksAndMessages(null)
-        if (::wm.isInitialized) { runCatching { wm.removeView(panel) }; runCatching { wm.removeView(calib) } }
-        runCatching { vd?.release() }; runCatching { reader?.close() }; runCatching { proj?.stop() }
+        if(inTrade) { prefs.edit().putBoolean("paperPending",true).apply(); inTrade=false }
+        ocr.close()
+        if (::wm.isInitialized) { runCatching { wm.removeView(panel) }; runCatching { wm.removeView(calib) }; runCatching { wm.removeView(resultView) } }
+        runCatching { vd?.release() }; runCatching { reader?.close() }; runCatching { proj?.stop() }; proj=null
         super.onDestroy()
     }
 }
