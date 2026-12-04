@@ -1,0 +1,57 @@
+package com.vijin.autobot
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+data class Candle(val bull: Boolean, val top: Int, val bottom: Int)
+data class Signal(val call: Boolean, val score: Int, val closeY: Int)
+
+/** Reads candle colours from a screenshot of the chart area. The score is a heuristic, NOT a win probability. */
+object ChartAnalyzer {
+    private fun bull(p: Int) = Color.green(p) > 165 && Color.red(p) < 140
+    private fun bear(p: Int) = Color.red(p) > 210 && Color.green(p) < 120 && Color.blue(p) < 110
+
+    fun analyze(bmp: Bitmap): Signal? {
+        val w = bmp.width; val h = bmp.height
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+        val bu = IntArray(w); val be = IntArray(w)
+        for (y in 0 until h) { val o = y * w; for (x in 0 until w) { val p = px[o + x]; if (bull(p)) bu[x]++ else if (bear(p)) be[x]++ } }
+        val candles = ArrayList<Candle>()
+        var x = 0
+        while (x < w) {
+            val t = when { bu[x] >= 6 && bu[x] >= be[x] -> 1; be[x] >= 6 -> -1; else -> 0 }
+            if (t == 0) { x++; continue }
+            var e = x
+            while (e + 1 < w) {
+                val n = if (t == 1) bu[e + 1] >= 6 && bu[e + 1] >= be[e + 1] else be[e + 1] >= 6 && be[e + 1] > bu[e + 1]
+                if (n) e++ else break
+            }
+            val cw = e - x + 1
+            if (cw >= 5) {
+                var top = -1; var bot = -1
+                for (y in 0 until h) {
+                    var c = 0; val o = y * w
+                    for (xx in x..e) { val p = px[o + xx]; if (if (t == 1) bull(p) else bear(p)) c++ }
+                    if (c >= cw * 0.6) { if (top < 0) top = y; bot = y }
+                }
+                if (top >= 0) candles.add(Candle(t == 1, top, bot))
+            }
+            x = e + 1
+        }
+        if (candles.size < 3) return null
+        val l = candles.takeLast(5)
+        val last = l.last()
+        var streak = 0
+        for (c in l.asReversed()) { if (c.bull == last.bull) streak++ else break }
+        streak = min(streak, 4)
+        val avg = l.map { max(1, it.bottom - it.top) }.average()
+        val m = l.takeLast(4).sumOf { (if (it.bull) 1.0 else -1.0) * max(1, it.bottom - it.top) } / avg
+        val agree = (m > 0) == last.bull
+        val score = (50 + streak * 8 + (if (agree) min(15.0, abs(m) * 5) else -10.0)).toInt().coerceIn(40, 99)
+        return Signal(last.bull, score, if (last.bull) last.top else last.bottom)
+    }
+}
