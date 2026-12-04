@@ -14,8 +14,7 @@ class MainActivity : Activity() {
     private val req = 7
     private lateinit var etScore: EditText
     private lateinit var etLoss: EditText
-    private lateinit var etExp: EditText
-    private lateinit var swAuto: Switch
+    
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -27,34 +26,28 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(root) })
         fun label(t: String) = TextView(this).apply { text = t; textSize = 15f; setPadding(0, dp(12), 0, dp(2)) }
         fun btn(t: String, f: () -> Unit) = Button(this).apply { text = t; setOnClickListener { f() } }
-        root.addView(TextView(this).apply { text = "AutoBot Overlay"; textSize = 24f })
-        root.addView(label("Use a DEMO account first. Scores are heuristics, not win probabilities."))
+        root.addView(TextView(this).apply { text = "AutoBot Pro V2.0"; textSize = 24f })
+        root.addView(label("SIMULATION ONLY. No broker orders. Scores and results are chart estimates."))
         root.addView(btn("1. Allow display over other apps") {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         })
-        root.addView(btn("2. Enable auto-tap (Accessibility)") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         root.addView(label("Minimum score to trade"))
-        etScore = EditText(this).apply { setText(prefs.getInt("minScore", 85).toString()); inputType = 2 }
+        etScore = EditText(this).apply { setText(90.toString()); inputType = 2 }
         root.addView(etScore)
         root.addView(label("Stop after N losses in a row"))
         etLoss = EditText(this).apply { setText(prefs.getInt("maxLoss", 3).toString()); inputType = 2 }
         root.addView(etLoss)
-        root.addView(label("Expiry seconds (must match the time set in your trading app)"))
-        etExp = EditText(this).apply { setText(prefs.getInt("exp", 15).toString()); inputType = 2 }
-        root.addView(etExp)
-        swAuto = Switch(this).apply { text = "Auto-tap BUY/SELL (off = signals only)"; isChecked = prefs.getBoolean("auto", false) }
-        root.addView(swAuto)
+        root.addView(label("Timeframe and expiration are read automatically when visible."))
         root.addView(btn("3. Start bot") {
             if (!Settings.canDrawOverlays(this)) { Toast.makeText(this, "Do step 1 first", Toast.LENGTH_LONG).show(); return@btn }
-            prefs.edit().putInt("minScore", etScore.text.toString().toIntOrNull() ?: 85)
+            prefs.edit().putInt("minScore", (etScore.text.toString().toIntOrNull() ?: 90).coerceIn(90, 100))
                 .putInt("maxLoss", etLoss.text.toString().toIntOrNull() ?: 3)
-                .putInt("exp", etExp.text.toString().toIntOrNull() ?: 15)
-                .putBoolean("auto", swAuto.isChecked).apply()
+                .putBoolean("auto", false).apply()
             val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             startActivityForResult(mpm.createScreenCaptureIntent(), req)
         })
         root.addView(btn("Stop bot") { startService(Intent(this, OverlayService::class.java).setAction("STOP")) })
-        root.addView(label("After starting, open your trading app, tap the gear icon on the panel, and calibrate: BUY button, SELL button, then drag over the candle area. Keep the panel off the buttons and the chart."))
+        root.addView(label("Open Quotex or Pocket Option. Keep the platform, asset, timeframe and expiration labels visible. Tap the gear and drag over the candle area once. Move the floating panel away from chart and labels."))
     }
 
     @Deprecated("Deprecated in Java")
