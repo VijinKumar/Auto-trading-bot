@@ -47,6 +47,8 @@ class OverlayService : Service() {
     private var unknown = 0
     private var draws = 0
     private var resultView: View? = null
+    private var chartRegion: Rect? = null
+    private var tradeRegion: Rect? = null
     private lateinit var tvMarket: TextView
     private lateinit var tvDuration: TextView
 
@@ -113,17 +115,29 @@ class OverlayService : Service() {
         } finally { img.close() }
     }
 
-    private fun chart(bmp: Bitmap): Signal? {
+    private fun chart(bmp: Bitmap, controlY: Int?): Signal? {
         val l = prefs.getInt("cL", 0); val t = prefs.getInt("cT", 0)
         val r = prefs.getInt("cR", 0); val b = prefs.getInt("cB", 0)
-        if (l < 0 || t < 0 || r > bmp.width || b > bmp.height || r-l < 50 || b-t < 50) return null
-        val rect = Rect(l,t,r,b)
-        val location = IntArray(2)
-        panel?.getLocationOnScreen(location)
-        val p = panel
-        if (p != null && Rect.intersects(rect, Rect(location[0],location[1],location[0]+p.width,location[1]+p.height))) return null
-        val crop = Bitmap.createBitmap(bmp,l,t,r-l,b-t)
-        return try { ChartAnalyzer.analyze(crop) } finally { if(crop !== bmp) crop.recycle() }
+        val manual = l >= 0 && t >= 0 && r <= bmp.width && b <= bmp.height && r-l >= 50 && b-t >= 50
+        val rect = if (manual) Rect(l,t,r,b) else {
+            val bottom = controlY ?: return null
+            Rect((bmp.width*.14).toInt(),(bmp.height*.12).toInt(),(bmp.width*.84).toInt(),bottom-(bmp.height*.025).toInt())
+        }
+        if(rect.width()<50 || rect.height()<80 || rect.bottom>bmp.height)return null
+        chartRegion=Rect(rect)
+        val crop = Bitmap.createBitmap(bmp,rect.left,rect.top,rect.width(),rect.height()).copy(Bitmap.Config.ARGB_8888,true)
+        try {
+            val location=IntArray(2)
+            panel?.getLocationOnScreen(location)
+            panel?.let { p ->
+                val mask=Rect(location[0],location[1],location[0]+p.width,location[1]+p.height)
+                if(mask.intersect(rect)){
+                    mask.offset(-rect.left,-rect.top)
+                    Canvas(crop).drawRect(mask,Paint().apply { color=Color.BLACK })
+                }
+            }
+            return ChartAnalyzer.analyze(crop)
+        } finally { crop.recycle() }
     }
 
     private fun step() {
@@ -139,22 +153,28 @@ class OverlayService : Service() {
         ocr.process(InputImage.fromBitmap(bmp,0))
             .addOnSuccessListener { recognized ->
                 if (proj == null || calib != null) return@addOnSuccessListener
-                val lines = recognized.textBlocks.flatMap { block -> block.lines.map { it.text } }
-                val ctx = MarketReader.parse(lines)
+                val location=IntArray(2)
+                panel?.getLocationOnScreen(location)
+                val p=panel
+                val bounds=if(p!=null) Rect(location[0],location[1],location[0]+p.width,location[1]+p.height) else Rect()
+                val visible=recognized.textBlocks.flatMap { it.lines }.filter { line -> line.boundingBox?.let { !Rect.intersects(it,bounds) } ?: true }
+                val lines=visible.sortedBy { it.boundingBox?.top ?: 0 }.map { it.text }
+                val ctx=MarketReader.parse(lines)
+                val controlY=visible.filter { Regex("(?i)timer|investment|pending trade|payout").containsMatchIn(it.text) }.mapNotNull { it.boundingBox?.top }.filter { it>bmp.height*.45 }.minOrNull()
                 val now = SystemClock.elapsedRealtime()
                 if (now-capturedAt > 2500) { candidate=null; confirmations=0; if(inTrade && now>=tradeEnd) settle(null); return@addOnSuccessListener }
                 if (ctx != null && ctx == candidate) confirmations++ else { candidate=ctx; confirmations=if(ctx==null)0 else 1 }
                 market=if(confirmations>=2)ctx else null
                 tvMarket.text=market?.let { "${it.broker} · ${it.asset}" } ?: "Platform / asset not confirmed"
-                tvDuration.text=market?.let { "Chart ${it.frame}s · Exp ${it.expiry}s" } ?: "Timeframe / expiry unknown"
-                val sig=if(market!=null) chart(bmp) else null
+                tvDuration.text=market?.let { "Chart ${if(it.frame==0) "?" else "${it.frame}s"} · Exp ${it.expiry}s" } ?: "Timeframe / expiry unknown"
+                val sig=if(market!=null) chart(bmp,controlY) else null
                 if (inTrade) {
-                    if (ctx != tradeMarket || sig==null) { settle(null); return@addOnSuccessListener }
+                    if (ctx != tradeMarket || sig==null || chartRegion!=tradeRegion) { settle(null); return@addOnSuccessListener }
                     bar.progress=1f-(tradeEnd-now)/(tradeDuration*1000f)
                     if(now>=tradeEnd) settle(if(now-tradeEnd<=2500) sig else null)
                     return@addOnSuccessListener
                 }
-                if(sig==null || market==null) { ring.score=0; tvSig.text="WAIT"; tvStatus.text="Show labels / calibrate chart"; return@addOnSuccessListener }
+                if(sig==null || market==null) { ring.score=0; tvSig.text="WAIT"; tvStatus.text=if(market==null) "Reading asset / timer…" else "Searching candle area…"; return@addOnSuccessListener }
                 ring.score=sig.score
                 val col=if(sig.call)green else red
                 ring.accent=col; bar.color=col
@@ -172,7 +192,7 @@ class OverlayService : Service() {
     private fun enter(sig:Signal, ctx:MarketContext, now:Long) {
         if(inTrade)return
         inTrade=true; tradeCall=sig.call; entryY=sig.closeY
-        tradeMarket=ctx; tradeDuration=ctx.expiry; tradeEnd=now+tradeDuration*1000L
+        tradeMarket=ctx; tradeRegion=chartRegion?.let { Rect(it) }; tradeDuration=ctx.expiry; tradeEnd=now+tradeDuration*1000L
         prefs.edit().putBoolean("paperPending",true).apply()
         tvStatus.text=if(sig.call)"PAPER CALL ACTIVE" else "PAPER PUT ACTIVE"
     }
@@ -250,7 +270,7 @@ class OverlayService : Service() {
     }
 
     private fun startCalibration() {
-        if(inTrade || busy)return
+        if(inTrade)return
         val steps = listOf("Drag from chart top-left to bottom-right")
         var step = 2; var sx = 0f; var sy = 0f
         panel?.visibility = View.GONE
