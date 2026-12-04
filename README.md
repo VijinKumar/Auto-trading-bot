@@ -1,3 +1,3 @@
-# AutoBot Overlay
+# AutoBot Pro V2.0
 
-Android overlay project supplied by the repository owner. Intended for demo testing. Screen-derived scores and outcomes are estimates, not broker-confirmed results. Do not use real funds without independent validation. APK builds are available in GitHub Actions.
+Paper trading only. No accessibility gestures or broker orders. Android 8+; on-device ML Kit OCR. Start screen capture, open Quotex or Pocket Option, display broker name, one currency pair, labelled chart timeframe and trade duration. Tap gear and drag over the candle area; keep panel outside chart. OCR requires two consistent readings. Minimum strategy score 90. One paper trade at a time, five-second cooldown, consecutive loss stop, locally stored estimated results (last 200). Unknown data cancels paper trade as UNKNOWN. Results compare candle pixel positions, not broker prices; chart scrolling/rescaling can invalidate them. No claim of profitability. APK via Actions > Build APK > artifacts. Actual broker layouts and device behavior require testing.
