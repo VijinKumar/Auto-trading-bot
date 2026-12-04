@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">AutoBot Overlay</string>
+    <string name="app_name">AutoBot Pro</string>
     <string name="a11y_desc">Lets AutoBot tap the BUY and SELL buttons you calibrated.</string>
 </resources>
