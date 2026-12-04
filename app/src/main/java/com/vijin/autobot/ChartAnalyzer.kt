@@ -11,8 +11,8 @@ data class Signal(val call: Boolean, val score: Int, val closeY: Int)
 
 /** Reads candle colours from a screenshot of the chart area. The score is a heuristic, NOT a win probability. */
 object ChartAnalyzer {
-    private fun bull(p: Int) = Color.green(p) > 165 && Color.red(p) < 140
-    private fun bear(p: Int) = Color.red(p) > 210 && Color.green(p) < 120 && Color.blue(p) < 110
+    private fun bull(p: Int) = Color.green(p) >= 105 && Color.green(p) > Color.red(p)*1.35 && Color.green(p) > Color.blue(p)*1.15
+    private fun bear(p: Int) = Color.red(p) >= 145 && Color.red(p) > Color.green(p)*1.45 && Color.red(p) > Color.blue(p)*1.35
 
     fun analyze(bmp: Bitmap): Signal? {
         val w = bmp.width; val h = bmp.height
