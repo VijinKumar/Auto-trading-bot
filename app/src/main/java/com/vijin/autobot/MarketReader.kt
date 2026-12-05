@@ -24,7 +24,7 @@ object MarketReader {
         val pocketLayout=Regex("""(?i)\bpending\s*trade\b""").containsMatchIn(text) && Regex("""(?i)\btimer\b""").containsMatchIn(text) && Regex("""(?i)\binvestment\b""").containsMatchIn(text)
         val quotexLayout=Regex("""(?i)\bup\b""").containsMatchIn(text) && Regex("""(?i)\bdown\b""").containsMatchIn(text) && Regex("""(?i)\binvestment\b""").containsMatchIn(text)
         val broker=when {q && !p -> "Quotex";p && !q -> "Pocket Option";!q && !p && pocketLayout && !quotexLayout -> "Pocket Option (layout)";!q && !p && quotexLayout && !pocketLayout -> "Quotex (layout)";else -> return null}
-        val found=Regex("""(?i)\b([A-Z]{3})\s*/\s*([A-Z]{3})(?![A-Za-z])(\s*\(\s*O(?:TC?)?(?![A-Za-z])|\s+OTC\b)?""").findAll(text).map{Pair(it.groupValues[1].uppercase()+"/"+it.groupValues[2].uppercase(),it.groupValues[3].isNotEmpty())}.toList()
+        val found=Regex("""(?im)\b([A-Z]{3})\s*/\s*([A-Z]{3})(?![A-Za-z])(\s*\(\s*(?:[O0]|[.…]|$)|\s+OTC\b)?""").findAll(text).map{Pair(it.groupValues[1].uppercase()+"/"+it.groupValues[2].uppercase(),it.groupValues[3].isNotEmpty())}.toList()
         val bases=found.map{it.first}.distinct()
         if(bases.size!=1)return null
         val assets=listOf(bases[0]+if(found.any{it.second})" OTC" else "")

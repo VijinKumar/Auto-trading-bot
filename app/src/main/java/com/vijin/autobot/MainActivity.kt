@@ -124,7 +124,7 @@ class MainActivity : Activity() {
         }
         head.addView(logo, LinearLayout.LayoutParams(dp(56), dp(56)))
         val tcol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
-        tcol.addView(txt("AutoBot Pro", 24f, Color.WHITE, true)); tcol.addView(txt("V2.5 · Quotex & Pocket Option scanner", 11f, Color.GRAY))
+        tcol.addView(txt("AutoBot Pro", 24f, Color.WHITE, true)); tcol.addView(txt("V2.5.1 · Quotex & Pocket Option scanner", 11f, Color.GRAY))
         head.addView(tcol, LinearLayout.LayoutParams(0, -2, 1f))
         modeChip = txt("", 11f, accent, true).apply { setPadding(dp(10), dp(5), dp(10), dp(5)) }
         head.addView(modeChip); refreshChip()
