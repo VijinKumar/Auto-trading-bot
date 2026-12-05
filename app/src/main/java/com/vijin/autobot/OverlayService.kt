@@ -12,6 +12,9 @@ import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.*
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.util.DisplayMetrics
 import android.view.*
 import android.widget.*
@@ -333,7 +336,7 @@ class OverlayService : Service() {
         history.put(record); while (history.length() > 200) history.remove(0)
         prefs.edit().putBoolean("paperPending", false).putInt("paperWins", wins).putInt("paperLosses", losses).putInt("paperDraws", draws)
             .putInt("paperUnknown", unknown).putInt("paperLossRun", lossRun).putString("paperHistory", history.toString()).apply()
-        tvStats.text = "W $wins · L $losses"; tvTimer.text = ""; tvStart.text = ""; bar.progress = 0f
+        refreshStats(); tvTimer.text = ""; tvStart.text = ""; bar.progress = 0f
         tvStatus.text = "SCANNING…"
         showResult(res, delta, bal)
         syncFx()
@@ -383,8 +386,33 @@ class OverlayService : Service() {
         if (calib != null) return
         if (!scanning) {
             scanning = true; panel?.visibility = View.VISIBLE; tvStatus.text = "SCANNING…"; setPill("SCAN", purple)
-        } else panel?.visibility = if (panel?.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            placePanel()
+        } else {
+            val show = panel?.visibility != View.VISIBLE
+            if (show) placePanel()
+            panel?.visibility = if (show) View.VISIBLE else View.GONE
+        }
         syncFx()
+    }
+
+    private fun placePanel() {
+        val pw = dp(300)
+        val right = bubbleLp.x + dp(66)
+        panelLp.x = if (right + pw <= scrW) right else maxOf(0, bubbleLp.x - pw - dp(8))
+        panelLp.y = maxOf(0, bubbleLp.y - dp(8))
+        runCatching { wm.updateViewLayout(root, panelLp) }
+    }
+
+    private fun refreshStats() {
+        val sb = SpannableStringBuilder()
+        val hist = runCatching { org.json.JSONArray(prefs.getString("paperHistory", "[]") ?: "[]") }.getOrElse { org.json.JSONArray() }
+        for (i in maxOf(0, hist.length() - 5) until hist.length()) {
+            val c = when (hist.getJSONObject(i).optString("result")) { "WIN" -> green; "LOSS" -> red; else -> Color.LTGRAY }
+            val st = sb.length; sb.append("● "); sb.setSpan(ForegroundColorSpan(c), st, st + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        val tot = wins + losses
+        sb.append(" $wins W · $losses L" + (if (tot > 0) " · ${wins * 100 / tot}%" else ""))
+        tvStats.text = sb
     }
 
     private fun stopScan() {
@@ -463,7 +491,7 @@ class OverlayService : Service() {
         tvStatus = tv(10f, Color.LTGRAY, true).apply { text = "Tap bubble to scan" }
         tvTimer = tv(13f, Color.WHITE, true)
         tvStart = tv(10f, Color.LTGRAY)
-        tvStats = tv(10f, Color.LTGRAY).apply { text = "W $wins · L $losses" }
+        tvStats = tv(10f, Color.LTGRAY)
         val r3 = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         r3.addView(tvStatus, LinearLayout.LayoutParams(0, -2, 1f)); r3.addView(tvTimer)
         val r4 = LinearLayout(this)
@@ -472,6 +500,7 @@ class OverlayService : Service() {
         root.addView(bar, LinearLayout.LayoutParams(-1, dp(5)).apply { topMargin = dp(8); bottomMargin = dp(4) })
         root.addView(r3); root.addView(r4)
         root.visibility = View.GONE
+        refreshStats()
         panel = root
         wm.addView(root, panelLp)
     }
