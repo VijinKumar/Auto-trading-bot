@@ -14,6 +14,9 @@ class MainActivity : Activity() {
     private val req = 7
     private lateinit var etScore: EditText
     private lateinit var etLoss: EditText
+    private lateinit var etMax: EditText
+    private lateinit var swAuto: Switch
+    private lateinit var swReal: Switch
     
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -26,23 +29,32 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(root) })
         fun label(t: String) = TextView(this).apply { text = t; textSize = 15f; setPadding(0, dp(12), 0, dp(2)) }
         fun btn(t: String, f: () -> Unit) = Button(this).apply { text = t; setOnClickListener { f() } }
-        root.addView(TextView(this).apply { text = "AutoBot Pro V2.2"; textSize = 24f })
-        root.addView(label("SIMULATION ONLY. No broker orders. Scores and results are chart estimates."))
+        root.addView(TextView(this).apply { text = "AutoBot Pro V2.3"; textSize = 24f })
+        root.addView(label("Default is paper mode. Turn on auto-trading below to place real BUY/SELL taps. Scores and results are chart estimates, not predictions."))
         root.addView(btn("1. Allow display over other apps") {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         })
+        root.addView(btn("2. Enable auto-tap (Accessibility)") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         root.addView(label("Minimum score to trade"))
         etScore = EditText(this).apply { setText(90.toString()); inputType = 2 }
         root.addView(etScore)
         root.addView(label("Stop after N losses in a row"))
         etLoss = EditText(this).apply { setText(prefs.getInt("maxLoss", 3).toString()); inputType = 2 }
         root.addView(etLoss)
+        root.addView(label("Max trades per session"))
+        etMax = EditText(this).apply { setText(prefs.getInt("maxTrades", 20).toString()); inputType = 2 }
+        root.addView(etMax)
+        swAuto = Switch(this).apply { text = "Auto-place BUY/SELL trades"; isChecked = prefs.getBoolean("auto", false) }
+        root.addView(swAuto)
+        swReal = Switch(this).apply { text = "Allow REAL account (off = demo account only)"; isChecked = prefs.getBoolean("allowReal", false) }
+        root.addView(swReal)
         root.addView(label("Timeframe and expiration are read automatically when visible."))
         root.addView(btn("3. Start bot") {
             if (!Settings.canDrawOverlays(this)) { Toast.makeText(this, "Do step 1 first", Toast.LENGTH_LONG).show(); return@btn }
             prefs.edit().putInt("minScore", (etScore.text.toString().toIntOrNull() ?: 90).coerceIn(90, 100))
                 .putInt("maxLoss", etLoss.text.toString().toIntOrNull() ?: 3)
-                .putBoolean("auto", false).apply()
+                .putInt("maxTrades", (etMax.text.toString().toIntOrNull() ?: 20).coerceAtLeast(1))
+                .putBoolean("auto", swAuto.isChecked).putBoolean("allowReal", swReal.isChecked).apply()
             val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             startActivityForResult(mpm.createScreenCaptureIntent(), req)
         })

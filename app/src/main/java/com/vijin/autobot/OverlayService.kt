@@ -45,6 +45,11 @@ class OverlayService : Service() {
     private var tradeMarket: MarketContext? = null
     private var tradeDuration = 0
     private var unknown = 0
+    private var buyPt: Point? = null
+    private var sellPt: Point? = null
+    private var demoShown = false
+    private var live = false
+    private var placed = 0
     private var draws = 0
     private var resultView: View? = null
     private var chartRegion: Rect? = null
@@ -159,6 +164,12 @@ class OverlayService : Service() {
                 val bounds=if(p!=null) Rect(location[0],location[1],location[0]+p.width,location[1]+p.height) else Rect()
                 val visible=recognized.textBlocks.flatMap { it.lines }.filter { line -> line.boundingBox?.let { !Rect.intersects(it,bounds) } ?: true }
                 val lines=visible.sortedBy { it.boundingBox?.top ?: 0 }.map { it.text }
+                fun only(re: Regex): Point? {
+                    val m = visible.filter { re.containsMatchIn(it.text) && (it.boundingBox?.top ?: 0) > bmp.height * .5 }.mapNotNull { it.boundingBox }
+                    return if (m.size == 1) Point(m[0].centerX(), m[0].centerY()) else null
+                }
+                buyPt = only(Regex("(?i)\\b(buy|up)\\b")); sellPt = only(Regex("(?i)\\b(sell|down)\\b"))
+                demoShown = visible.any { (it.boundingBox?.top ?: 0) < bmp.height * .25 && Regex("(?i)\\bdemo\\b").containsMatchIn(it.text) }
                 val ctx=MarketReader.parse(lines)
                 val controlY=visible.filter { Regex("(?i)timer|investment|pending trade|payout").containsMatchIn(it.text) }.mapNotNull { it.boundingBox?.top }.filter { it>bmp.height*.45 }.minOrNull()
                 val now = SystemClock.elapsedRealtime()
@@ -191,10 +202,22 @@ class OverlayService : Service() {
 
     private fun enter(sig:Signal, ctx:MarketContext, now:Long) {
         if(inTrade)return
+        live = prefs.getBoolean("auto", false)
+        if (live) {
+            val svc = AutoTapService.instance
+            val pt = if (sig.call) buyPt else sellPt
+            when {
+                svc == null -> { tvStatus.text = "Enable accessibility (step 2)"; return }
+                pt == null -> { tvStatus.text = "BUY/SELL not found - move panel off buttons"; return }
+                !demoShown && !prefs.getBoolean("allowReal", false) -> { tvStatus.text = "DEMO account required"; return }
+                placed >= prefs.getInt("maxTrades", 20) -> { tvStatus.text = "Trade limit reached"; return }
+            }
+            svc!!.tap(pt!!.x.toFloat(), pt.y.toFloat()); placed++
+        }
         inTrade=true; tradeCall=sig.call; entryY=sig.closeY
         tradeMarket=ctx; tradeRegion=chartRegion?.let { Rect(it) }; tradeDuration=ctx.expiry; tradeEnd=now+tradeDuration*1000L
         prefs.edit().putBoolean("paperPending",true).apply()
-        tvStatus.text=if(sig.call)"PAPER CALL ACTIVE" else "PAPER PUT ACTIVE"
+        tvStatus.text=if(live) (if(sig.call)"BUY PLACED" else "SELL PLACED") else if(sig.call)"PAPER CALL ACTIVE" else "PAPER PUT ACTIVE"
     }
 
     private fun settle(sig:Signal?) {
@@ -218,7 +241,7 @@ class OverlayService : Service() {
             setPadding(dp(28), dp(18), dp(28), dp(18)); background = shape("#F0101A3A", 20, "#88FFFFFF")
         }
         box.addView(TextView(this).apply { text = if (res == 1) "✓" else if (res == -1) "✕" else "="; textSize = 44f; setTextColor(c); gravity = Gravity.CENTER })
-        box.addView(TextView(this).apply { text = if (res == 1) "PAPER WIN (EST.)" else if (res == -1) "PAPER LOSS (EST.)" else if(res==2) "UNKNOWN" else "PAPER DRAW (EST.)"; textSize = 22f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD })
+        box.addView(TextView(this).apply { text = if (res == 1) (if(live)"TRADE WIN (EST.)" else "PAPER WIN (EST.)") else if (res == -1) (if(live)"TRADE LOSS (EST.)" else "PAPER LOSS (EST.)") else if(res==2) "UNKNOWN" else "DRAW (EST.)"; textSize = 22f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD })
         box.addView(TextView(this).apply { text = "${if (tradeCall) "BUY" else "SELL"} · ${exp()} SEC · estimated from chart"; textSize = 12f; setTextColor(Color.LTGRAY) })
         val lp = WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.CENTER }
@@ -234,7 +257,7 @@ class OverlayService : Service() {
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun icon(t: String, f: () -> Unit) = TextView(this).apply { text = t; setTextColor(Color.WHITE); textSize = 16f; setPadding(dp(8), 0, dp(8), 0); setOnClickListener { f() } }
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(TextView(this).apply { text = "AutoBot Pro · PAPER"; setTextColor(Color.parseColor("#D49BFF")); textSize = 13f; typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(TextView(this).apply { text = if (prefs.getBoolean("auto", false)) "AutoBot Pro · AUTO" else "AutoBot Pro · PAPER"; setTextColor(Color.parseColor("#D49BFF")); textSize = 13f; typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(icon("⚙") { startCalibration() })
         head.addView(icon("–") { body.visibility = if (body.visibility == View.VISIBLE) View.GONE else View.VISIBLE })
         head.addView(icon("✕") { stopSelf() })

@@ -1,2 +1,18 @@
 package com.vijin.autobot
-// V2 uses local paper trades only. No accessibility gesture service.
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.view.accessibility.AccessibilityEvent
+
+class AutoTapService : AccessibilityService() {
+    companion object { var instance: AutoTapService? = null }
+    override fun onServiceConnected() { instance = this }
+    override fun onUnbind(intent: android.content.Intent?): Boolean { instance = null; return super.onUnbind(intent) }
+    override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
+    override fun onInterrupt() {}
+    fun tap(x: Float, y: Float) {
+        val p = Path().apply { moveTo(x, y) }
+        dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0, 60)).build(), null, null)
+    }
+}
