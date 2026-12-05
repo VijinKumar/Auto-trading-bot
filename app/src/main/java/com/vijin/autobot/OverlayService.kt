@@ -1,5 +1,6 @@
 package com.vijin.autobot
 
+import android.animation.ValueAnimator
 import android.app.*
 import android.content.*
 import android.content.pm.ServiceInfo
@@ -16,8 +17,13 @@ import android.view.*
 import android.widget.*
 import androidx.core.app.ServiceCompat
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
 
 class OverlayService : Service() {
     private lateinit var wm: WindowManager
@@ -27,45 +33,58 @@ class OverlayService : Service() {
     private var reader: ImageReader? = null
     private var vd: VirtualDisplay? = null
     private var panel: View? = null
+    private var bubble: View? = null
+    private var fx: ScanFxView? = null
     private var calib: View? = null
-    private lateinit var body: LinearLayout
+    private var resultView: View? = null
+    private lateinit var panelLp: WindowManager.LayoutParams
+    private lateinit var bubbleLp: WindowManager.LayoutParams
+    private lateinit var root: LinearLayout
+    private lateinit var bubbleRing: GradientDrawable
     private lateinit var ring: ScoreRingView
     private lateinit var bar: BarView
+    private lateinit var tvPair: TextView
+    private lateinit var tvBadge: TextView
+    private lateinit var tvTf: TextView
     private lateinit var tvSig: TextView
     private lateinit var tvStatus: TextView
+    private lateinit var tvTimer: TextView
+    private lateinit var tvStart: TextView
     private lateinit var tvStats: TextView
-    private var wins = 0; private var losses = 0; private var lossRun = 0
+    private var scrW = 0; private var scrH = 0
+    private var scanning = false
+    private var wins = 0; private var losses = 0; private var draws = 0; private var unknown = 0; private var lossRun = 0
     private var inTrade = false; private var tradeCall = false; private var entryY = 0
-    private var tradeEnd = 0L; private var cooldown = 0L
+    private var tradeEnd = 0L; private var cooldown = 0L; private var tradeDuration = 0
+    private var tradeMarket: MarketContext? = null
+    private var tradeRegion: Rect? = null
+    private var armed = false; private var armedCall = false; private var entryAt = 0L; private var entryWall = 0L
+    private var armedCtx: MarketContext? = null
+    private var lastSig: Signal? = null; private var lastSigAt = 0L
+    private var balance: Double? = null; private var balBefore: Double? = null; private var balMid: Double? = null
+    private var live = false; private var placed = 0
     private val ocr = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     private var busy = false
     private var market: MarketContext? = null
     private var candidate: MarketContext? = null
     private var confirmations = 0
-    private var tradeMarket: MarketContext? = null
-    private var tradeDuration = 0
-    private var unknown = 0
-    private var buyPt: Point? = null
-    private var sellPt: Point? = null
-    private var demoShown = false
-    private var live = false
-    private var placed = 0
-    private var draws = 0
-    private var resultView: View? = null
     private var chartRegion: Rect? = null
-    private var tradeRegion: Rect? = null
-    private lateinit var tvMarket: TextView
-    private lateinit var tvDuration: TextView
+    private var buyPt: Point? = null; private var sellPt: Point? = null; private var demoShown = false
+    private var tintMode = -1
 
     private val green = Color.parseColor("#3DDC84")
     private val red = Color.parseColor("#FF4D6D")
+    private val purple = Color.parseColor("#B388FF")
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun exp() = tradeDuration
     private fun shape(c: String, r: Int, stroke: String? = null) = GradientDrawable().apply {
         setColor(Color.parseColor(c)); cornerRadius = dp(r).toFloat()
         if (stroke != null) setStroke(dp(1), Color.parseColor(stroke))
     }
+    private fun clock(ms: Long) = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(ms))
+    private fun mmss(ms: Long): String { val s = ((ms + 999) / 1000).coerceAtLeast(0); return "%d:%02d".format(s / 60, s % 60) }
+    private fun durShort(s: Int) = if (s >= 3600) "${s / 3600}H" else if (s >= 60) "${s / 60}M" else "${s}S"
+    private fun durLong(s: Int) = if (s >= 3600) "${s / 3600} HR" else if (s >= 60) "${s / 60} MIN" else "$s SEC"
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -93,21 +112,50 @@ class OverlayService : Service() {
         val dm = DisplayMetrics()
         @Suppress("DEPRECATION")
         wm.defaultDisplay.getRealMetrics(dm)
-        reader = ImageReader.newInstance(dm.widthPixels, dm.heightPixels, PixelFormat.RGBA_8888, 2)
-        vd = proj!!.createVirtualDisplay("cap", dm.widthPixels, dm.heightPixels, dm.densityDpi,
+        scrW = dm.widthPixels; scrH = dm.heightPixels
+        reader = ImageReader.newInstance(scrW, scrH, PixelFormat.RGBA_8888, 2)
+        vd = proj!!.createVirtualDisplay("cap", scrW, scrH, dm.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, null)
-        buildPanel()
-        h.postDelayed(tick, 1000)
+        buildFx(); buildPanel(); buildBubble()
+        h.postDelayed(tick, 1000); h.post(fast)
         return START_NOT_STICKY
     }
 
+    // ---------- loops ----------
     private val tick = object : Runnable {
         override fun run() {
-            try { if (calib == null) step() } catch (e: Exception) { tvStatus.text = "Err: ${e.message}" }
+            try { if (calib == null && (scanning || inTrade)) captureStep() } catch (e: Exception) { tvStatus.text = "Err: ${e.message}" }
             h.postDelayed(this, 1000)
         }
     }
 
+    private val fast = object : Runnable {
+        override fun run() {
+            val nowEl = SystemClock.elapsedRealtime()
+            if (armed) {
+                val left = entryAt - nowEl
+                tvTimer.text = "TRADE IN ${mmss(left)}"
+                val fr = (armedCtx?.frame ?: 0) * 1000L
+                bar.progress = if (fr > 0) 1f - left.coerceIn(0, fr) / fr.toFloat() else 0f
+                if (left <= 0) fire(nowEl)
+            } else if (inTrade) {
+                val left = tradeEnd - nowEl
+                tvTimer.text = if (left > 0) "CLOSES IN ${mmss(left)}" else "SETTLING…"
+                bar.progress = 1f - left.coerceAtLeast(0) / (tradeDuration * 1000f)
+            }
+            h.postDelayed(this, 100)
+        }
+    }
+
+    private fun captureStep() {
+        val f = fx
+        if (f != null && f.visibility == View.VISIBLE) {
+            f.alpha = 0f
+            h.postDelayed({ try { step() } catch (e: Exception) { tvStatus.text = "Err: ${e.message}" } finally { f.alpha = 1f } }, 90)
+        } else step()
+    }
+
+    // ---------- capture + OCR ----------
     private fun capture(): Bitmap? {
         val img = reader?.acquireLatestImage() ?: return null
         return try {
@@ -120,212 +168,382 @@ class OverlayService : Service() {
         } finally { img.close() }
     }
 
+    private fun overlayRects(): List<Rect> = listOf(panel, bubble).mapNotNull { v ->
+        if (v == null || v.visibility != View.VISIBLE) null else {
+            val l = IntArray(2); v.getLocationOnScreen(l); Rect(l[0], l[1], l[0] + v.width, l[1] + v.height)
+        }
+    }
+
     private fun chart(bmp: Bitmap, controlY: Int?): Signal? {
         val l = prefs.getInt("cL", 0); val t = prefs.getInt("cT", 0)
         val r = prefs.getInt("cR", 0); val b = prefs.getInt("cB", 0)
-        val manual = l >= 0 && t >= 0 && r <= bmp.width && b <= bmp.height && r-l >= 50 && b-t >= 50
-        val rect = if (manual) Rect(l,t,r,b) else {
+        val manual = l >= 0 && t >= 0 && r <= bmp.width && b <= bmp.height && r - l >= 50 && b - t >= 50
+        val rect = if (manual) Rect(l, t, r, b) else {
             val bottom = controlY ?: return null
-            Rect((bmp.width*.14).toInt(),(bmp.height*.12).toInt(),(bmp.width*.84).toInt(),bottom-(bmp.height*.025).toInt())
+            Rect((bmp.width * .14).toInt(), (bmp.height * .12).toInt(), (bmp.width * .84).toInt(), bottom - (bmp.height * .025).toInt())
         }
-        if(rect.width()<50 || rect.height()<80 || rect.bottom>bmp.height)return null
-        chartRegion=Rect(rect)
-        val crop = Bitmap.createBitmap(bmp,rect.left,rect.top,rect.width(),rect.height()).copy(Bitmap.Config.ARGB_8888,true)
+        if (rect.width() < 50 || rect.height() < 80 || rect.bottom > bmp.height) return null
+        chartRegion = Rect(rect)
+        val crop = Bitmap.createBitmap(bmp, rect.left, rect.top, rect.width(), rect.height()).copy(Bitmap.Config.ARGB_8888, true)
         try {
-            val location=IntArray(2)
-            panel?.getLocationOnScreen(location)
-            panel?.let { p ->
-                val mask=Rect(location[0],location[1],location[0]+p.width,location[1]+p.height)
-                if(mask.intersect(rect)){
-                    mask.offset(-rect.left,-rect.top)
-                    Canvas(crop).drawRect(mask,Paint().apply { color=Color.BLACK })
-                }
+            for (m in overlayRects()) {
+                if (m.intersect(rect)) { m.offset(-rect.left, -rect.top); Canvas(crop).drawRect(m, Paint().apply { color = Color.BLACK }) }
             }
             return ChartAnalyzer.analyze(crop)
         } finally { crop.recycle() }
     }
 
     private fun step() {
-        if (busy) return
+        if (busy || resultView != null) return
         val bmp = capture()
+        val capturedAt = SystemClock.elapsedRealtime()
         if (bmp == null) {
-            if (inTrade && SystemClock.elapsedRealtime() >= tradeEnd) settle(null)
-            else if (!inTrade) { candidate=null; confirmations=0; tvStatus.text="Waiting for fresh screen" }
+            if (inTrade && capturedAt >= tradeEnd + 6000) settle(2, null, null)
+            else if (!inTrade) { candidate = null; confirmations = 0 }
             return
         }
-        val capturedAt = SystemClock.elapsedRealtime()
         busy = true
-        ocr.process(InputImage.fromBitmap(bmp,0))
-            .addOnSuccessListener { recognized ->
-                if (proj == null || calib != null) return@addOnSuccessListener
-                val location=IntArray(2)
-                panel?.getLocationOnScreen(location)
-                val p=panel
-                val bounds=if(p!=null) Rect(location[0],location[1],location[0]+p.width,location[1]+p.height) else Rect()
-                val visible=recognized.textBlocks.flatMap { it.lines }.filter { line -> line.boundingBox?.let { !Rect.intersects(it,bounds) } ?: true }
-                val lines=visible.sortedBy { it.boundingBox?.top ?: 0 }.map { it.text }
-                fun only(re: Regex): Point? {
-                    val m = visible.filter { re.containsMatchIn(it.text) && (it.boundingBox?.top ?: 0) > bmp.height * .5 }.mapNotNull { it.boundingBox }
-                    return if (m.size == 1) Point(m[0].centerX(), m[0].centerY()) else null
-                }
-                buyPt = only(Regex("(?i)\\b(buy|up)\\b")); sellPt = only(Regex("(?i)\\b(sell|down)\\b"))
-                demoShown = visible.any { (it.boundingBox?.top ?: 0) < bmp.height * .25 && Regex("(?i)\\bdemo\\b").containsMatchIn(it.text) }
-                val ctx=MarketReader.parse(lines)
-                val controlY=visible.filter { Regex("(?i)timer|investment|pending trade|payout").containsMatchIn(it.text) }.mapNotNull { it.boundingBox?.top }.filter { it>bmp.height*.45 }.minOrNull()
-                val now = SystemClock.elapsedRealtime()
-                if (now-capturedAt > 2500) { candidate=null; confirmations=0; if(inTrade && now>=tradeEnd) settle(null); return@addOnSuccessListener }
-                if (ctx != null && ctx == candidate) confirmations++ else { candidate=ctx; confirmations=if(ctx==null)0 else 1 }
-                market=if(confirmations>=2)ctx else null
-                tvMarket.text=market?.let { "${it.broker} · ${it.asset}" } ?: "Platform / asset not confirmed"
-                tvDuration.text=market?.let { "Chart ${if(it.frame==0) "?" else "${it.frame}s"} · Exp ${it.expiry}s" } ?: "Timeframe / expiry unknown"
-                val sig=if(market!=null) chart(bmp,controlY) else null
-                if (inTrade) {
-                    if (ctx != tradeMarket || sig==null || chartRegion!=tradeRegion) { settle(null); return@addOnSuccessListener }
-                    bar.progress=1f-(tradeEnd-now)/(tradeDuration*1000f)
-                    if(now>=tradeEnd) settle(if(now-tradeEnd<=2500) sig else null)
-                    return@addOnSuccessListener
-                }
-                if(sig==null || market==null) { ring.score=0; tvSig.text="WAIT"; tvStatus.text=if(market==null) "Reading asset / timer…" else "Searching candle area…"; return@addOnSuccessListener }
-                ring.score=sig.score
-                val col=if(sig.call)green else red
-                ring.accent=col; bar.color=col
-                tvSig.text=if(sig.call)"▲ CALL" else "▼ PUT"
-                tvSig.setTextColor(col)
-                bar.progress=0f
-                if(lossRun>=prefs.getInt("maxLoss",3).coerceAtLeast(1)) { tvStatus.text="STOPPED: loss limit"; return@addOnSuccessListener }
-                if(sig.score>=prefs.getInt("minScore",90).coerceIn(90,100) && now>=cooldown && resultView==null) enter(sig,market!!,now)
-                else tvStatus.text="WAITING FOR SETUP"
-            }
-            .addOnFailureListener { candidate=null; confirmations=0; market=null; if(inTrade) settle(null); tvStatus.text="OCR unavailable" }
-            .addOnCompleteListener { bmp.recycle(); busy=false }
+        ocr.process(InputImage.fromBitmap(bmp, 0))
+            .addOnSuccessListener { rec -> onOcr(rec, bmp, capturedAt) }
+            .addOnFailureListener { candidate = null; confirmations = 0; market = null; tvStatus.text = "OCR unavailable"; if (inTrade && SystemClock.elapsedRealtime() >= tradeEnd + 6000) settle(2, null, null) }
+            .addOnCompleteListener { bmp.recycle(); busy = false }
     }
 
-    private fun enter(sig:Signal, ctx:MarketContext, now:Long) {
-        if(inTrade)return
+    private fun onOcr(rec: Text, bmp: Bitmap, capturedAt: Long) {
+        if (proj == null || calib != null) return
+        val rects = overlayRects()
+        val visible = rec.textBlocks.flatMap { it.lines }.filter { ln -> val bb = ln.boundingBox; bb == null || rects.none { r -> Rect.intersects(r, bb) } }
+        val lines = visible.sortedBy { it.boundingBox?.top ?: 0 }.map { it.text }
+        fun only(re: Regex): Point? {
+            val m = visible.filter { re.containsMatchIn(it.text) && (it.boundingBox?.top ?: 0) > bmp.height * .5 }.mapNotNull { it.boundingBox }
+            return if (m.size == 1) Point(m[0].centerX(), m[0].centerY()) else null
+        }
+        buyPt = only(Regex("(?i)\\b(buy|up)\\b")); sellPt = only(Regex("(?i)\\b(sell|down)\\b"))
+        demoShown = visible.any { (it.boundingBox?.top ?: 0) < bmp.height * .25 && Regex("(?i)\\bdemo\\b").containsMatchIn(it.text) }
+        val numRe = Regex("""(\d{1,3}(?:[ ,]\d{3})+|\d+)\.\d{2}\b""")
+        val bal = visible.filter { (it.boundingBox?.top ?: 9999) < bmp.height * .22 }
+            .firstNotNullOfOrNull { numRe.find(it.text)?.value?.replace(",", "")?.replace(" ", "")?.toDoubleOrNull() }
+        if (bal != null) balance = bal
+        val ctx = MarketReader.parse(lines)
+        val controlY = visible.filter { Regex("(?i)timer|investment|pending trade|payout").containsMatchIn(it.text) }.mapNotNull { it.boundingBox?.top }.filter { it > bmp.height * .45 }.minOrNull()
+        val now = SystemClock.elapsedRealtime()
+        if (now - capturedAt > 2500) { candidate = null; confirmations = 0; return }
+        if (ctx != null && ctx == candidate) confirmations++ else { candidate = ctx; confirmations = if (ctx == null) 0 else 1 }
+        market = if (confirmations >= 2) ctx else null
+        showMarket()
+        if (inTrade) { handleTrade(bmp, controlY, now, bal); return }
+        if (!scanning) return
+        val mk = market
+        val sig = if (mk != null) chart(bmp, controlY) else null
+        if (sig == null || mk == null) {
+            ring.score = 0; setPill("WAIT", Color.LTGRAY)
+            if (armed) disarm("Market lost - rescanning")
+            tvStatus.text = if (mk == null) "Reading pair / timer…" else "Searching candle area…"
+            return
+        }
+        lastSig = sig; lastSigAt = now
+        ring.score = sig.score
+        val col = if (sig.call) green else red
+        ring.accent = col; bar.color = col
+        setPill(if (sig.call) "▲ CALL" else "▼ PUT", col); tint(if (sig.call) 1 else 2); setBubble(col)
+        if (lossRun >= prefs.getInt("maxLoss", 3).coerceAtLeast(1)) { if (armed) disarm(""); tvStatus.text = "STOPPED: loss limit"; return }
+        val good = sig.score >= prefs.getInt("minScore", 90).coerceIn(90, 100)
+        if (armed) { if (!good || sig.call != armedCall) disarm("Setup lost - rescanning"); return }
+        if (good && now >= cooldown) arm(sig, mk, now) else tvStatus.text = if (good) "COOLDOWN…" else "SCANNING · NO SETUP YET"
+    }
+
+    // ---------- trade flow ----------
+    private fun arm(sig: Signal, ctx: MarketContext, now: Long) {
+        val fr = ctx.frame * 1000L
+        val wall = System.currentTimeMillis()
+        var b = if (fr > 0) (wall / fr + 1) * fr else wall + 1500
+        if (fr > 0 && b - wall < 1500) b += fr
+        entryWall = b; entryAt = SystemClock.elapsedRealtime() + (b - wall)
+        armed = true; armedCall = sig.call; armedCtx = ctx
+        tvStatus.text = if (sig.call) "CALL SETUP · WAITING NEW CANDLE" else "PUT SETUP · WAITING NEW CANDLE"
+        tvStart.text = "START ${clock(entryWall)}"
+        syncFx()
+    }
+
+    private fun disarm(msg: String) {
+        armed = false; tvStatus.text = msg; tvTimer.text = ""; tvStart.text = ""; bar.progress = 0f; syncFx()
+    }
+
+    private fun fire(nowEl: Long) {
+        armed = false
+        val sg = lastSig; val cx = armedCtx
+        if (sg == null || cx == null || nowEl - lastSigAt > 3500 || sg.score < prefs.getInt("minScore", 90) || sg.call != armedCall) { disarm("Setup lost - rescanning"); return }
+        if (!enter(sg, cx, nowEl)) disarm(tvStatus.text.toString())
+    }
+
+    private fun enter(sig: Signal, ctx: MarketContext, now: Long): Boolean {
+        if (inTrade) return false
         live = prefs.getBoolean("auto", false)
         if (live) {
             val svc = AutoTapService.instance
             val pt = if (sig.call) buyPt else sellPt
-            when {
-                svc == null -> { tvStatus.text = "Enable accessibility (step 2)"; return }
-                pt == null -> { tvStatus.text = "BUY/SELL not found - move panel off buttons"; return }
-                !demoShown && !prefs.getBoolean("allowReal", false) -> { tvStatus.text = "DEMO account required"; return }
-                placed >= prefs.getInt("maxTrades", 20) -> { tvStatus.text = "Trade limit reached"; return }
+            val msg = when {
+                svc == null -> "Enable accessibility (step 2)"
+                pt == null -> "BUY/SELL not found - move panel"
+                !demoShown && !prefs.getBoolean("allowReal", false) -> "DEMO account required"
+                placed >= prefs.getInt("maxTrades", 20) -> "Trade limit reached"
+                else -> null
             }
+            if (msg != null) { tvStatus.text = msg; return false }
             svc!!.tap(pt!!.x.toFloat(), pt.y.toFloat()); placed++
         }
-        inTrade=true; tradeCall=sig.call; entryY=sig.closeY
-        tradeMarket=ctx; tradeRegion=chartRegion?.let { Rect(it) }; tradeDuration=ctx.expiry; tradeEnd=now+tradeDuration*1000L
-        prefs.edit().putBoolean("paperPending",true).apply()
-        tvStatus.text=if(live) (if(sig.call)"BUY PLACED" else "SELL PLACED") else if(sig.call)"PAPER CALL ACTIVE" else "PAPER PUT ACTIVE"
+        balBefore = balance; balMid = null
+        inTrade = true; tradeCall = sig.call; entryY = sig.closeY
+        tradeMarket = ctx; tradeRegion = chartRegion?.let { Rect(it) }; tradeDuration = ctx.expiry; tradeEnd = now + tradeDuration * 1000L
+        prefs.edit().putBoolean("paperPending", true).apply()
+        tvStatus.text = if (live) (if (sig.call) "BUY PLACED" else "SELL PLACED") else if (sig.call) "PAPER BUY PLACED" else "PAPER SELL PLACED"
+        tvStart.text = "STARTED ${clock(System.currentTimeMillis())}"
+        syncFx()
+        return true
     }
 
-    private fun settle(sig:Signal?) {
-        if(!inTrade)return
-        inTrade=false; cooldown=SystemClock.elapsedRealtime()+5000
-        val diff=if(sig==null)null else if(tradeCall)entryY-sig.closeY else sig.closeY-entryY
-        val res=when { diff==null -> 2; diff>=2 -> 1; diff<=-2 -> -1; else -> 0 }
-        when(res){1->{wins++;lossRun=0};-1->{losses++;lossRun++};0->draws++;else->unknown++}
-        val record=org.json.JSONObject().put("time",System.currentTimeMillis()).put("broker",tradeMarket?.broker).put("asset",tradeMarket?.asset).put("frame",tradeMarket?.frame).put("expiry",tradeDuration).put("direction",if(tradeCall)"CALL" else "PUT").put("result",when(res){1->"EST_WIN";-1->"EST_LOSS";0->"EST_DRAW";else->"UNKNOWN"})
-        val history=runCatching{org.json.JSONArray(prefs.getString("paperHistory","[]") ?: "[]")}.getOrElse{org.json.JSONArray()}
-        history.put(record); while(history.length()>200)history.remove(0)
-        prefs.edit().putBoolean("paperPending",false).putInt("paperWins",wins).putInt("paperLosses",losses).putInt("paperDraws",draws).putInt("paperUnknown",unknown).putInt("paperLossRun",lossRun).putString("paperHistory",history.toString()).apply()
-        tvStats.text="W $wins · L $losses · ? $unknown"
-        showResult(res)
-    }
-
-    private fun showResult(res: Int) {
-        val c = if (res == 1) green else if (res == -1) red else Color.LTGRAY
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(28), dp(18), dp(28), dp(18)); background = shape("#F0101A3A", 20, "#88FFFFFF")
+    private fun handleTrade(bmp: Bitmap, controlY: Int?, now: Long, bal: Double?) {
+        val bb = balBefore
+        if (now < tradeEnd) {
+            if (balMid == null && bb != null && bal != null && abs(bal - bb) > 0.004) balMid = bal
+            return
         }
-        box.addView(TextView(this).apply { text = if (res == 1) "✓" else if (res == -1) "✕" else "="; textSize = 44f; setTextColor(c); gravity = Gravity.CENTER })
-        box.addView(TextView(this).apply { text = if (res == 1) (if(live)"TRADE WIN (EST.)" else "PAPER WIN (EST.)") else if (res == -1) (if(live)"TRADE LOSS (EST.)" else "PAPER LOSS (EST.)") else if(res==2) "UNKNOWN" else "DRAW (EST.)"; textSize = 22f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD })
-        box.addView(TextView(this).apply { text = "${if (tradeCall) "BUY" else "SELL"} · ${exp()} SEC · estimated from chart"; textSize = 12f; setTextColor(Color.LTGRAY) })
-        val lp = WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.CENTER }
-        wm.addView(box, lp)
-        resultView=box
-        h.postDelayed({ runCatching { wm.removeView(box) }; resultView=null }, 4000)
+        val bm = balMid
+        if (bb != null && bm != null && bal != null) {
+            if (bal > bm + 0.004) { val d = bal - bb; settle(if (d > 0.004) 1 else 0, d, bal); return }
+            if (now >= tradeEnd + 4500) settle(-1, bal - bb, bal)
+            return
+        }
+        if (now >= tradeEnd + 2500) {
+            val sg = if (market != null) chart(bmp, controlY) else null
+            val diff = if (sg == null) null else if (tradeCall) entryY - sg.closeY else sg.closeY - entryY
+            settle(when { diff == null -> 2; diff >= 2 -> 1; diff <= -2 -> -1; else -> 0 }, null, bal)
+        }
     }
 
-    private fun buildPanel() {
-        val lp = WindowManager.LayoutParams(dp(290), -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = dp(12); y = dp(120) }
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(10)); background = shape("#EE1B1245", 18, "#66B388FF") }
-        body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        fun icon(t: String, f: () -> Unit) = TextView(this).apply { text = t; setTextColor(Color.WHITE); textSize = 16f; setPadding(dp(8), 0, dp(8), 0); setOnClickListener { f() } }
-        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(TextView(this).apply { text = if (prefs.getBoolean("auto", false)) "AutoBot Pro · AUTO" else "AutoBot Pro · PAPER"; setTextColor(Color.parseColor("#D49BFF")); textSize = 13f; typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, -2, 1f))
-        head.addView(icon("⚙") { startCalibration() })
-        head.addView(icon("–") { body.visibility = if (body.visibility == View.VISIBLE) View.GONE else View.VISIBLE })
-        head.addView(icon("✕") { stopSelf() })
-        var ox = 0; var oy = 0; var tx = 0f; var ty = 0f
-        head.setOnTouchListener { _, e ->
+    private fun settle(res: Int, delta: Double?, bal: Double?) {
+        if (!inTrade) return
+        inTrade = false; cooldown = SystemClock.elapsedRealtime() + 6000
+        when (res) { 1 -> { wins++; lossRun = 0 }; -1 -> { losses++; lossRun++ }; 0 -> draws++; else -> unknown++ }
+        val record = org.json.JSONObject().put("time", System.currentTimeMillis()).put("broker", tradeMarket?.broker).put("asset", tradeMarket?.asset)
+            .put("frame", tradeMarket?.frame).put("expiry", tradeDuration).put("direction", if (tradeCall) "CALL" else "PUT")
+            .put("live", live).put("delta", delta ?: org.json.JSONObject.NULL)
+            .put("result", when (res) { 1 -> "WIN"; -1 -> "LOSS"; 0 -> "DRAW"; else -> "UNKNOWN" })
+        val history = runCatching { org.json.JSONArray(prefs.getString("paperHistory", "[]") ?: "[]") }.getOrElse { org.json.JSONArray() }
+        history.put(record); while (history.length() > 200) history.remove(0)
+        prefs.edit().putBoolean("paperPending", false).putInt("paperWins", wins).putInt("paperLosses", losses).putInt("paperDraws", draws)
+            .putInt("paperUnknown", unknown).putInt("paperLossRun", lossRun).putString("paperHistory", history.toString()).apply()
+        tvStats.text = "W $wins · L $losses"; tvTimer.text = ""; tvStart.text = ""; bar.progress = 0f
+        tvStatus.text = "SCANNING…"
+        showResult(res, delta, bal)
+        syncFx()
+    }
+
+    // ---------- UI ----------
+    private fun showMarket() {
+        val m = market
+        tvPair.text = m?.asset ?: "Detecting market…"
+        if (m == null) tvBadge.visibility = View.GONE else {
+            val otc = m.asset.endsWith("OTC")
+            tvBadge.text = if (otc) "OTC MARKET" else "REAL MARKET"
+            tvBadge.background = shape(if (otc) "#FF9F1C" else "#2ECC71", 8)
+            tvBadge.visibility = View.VISIBLE
+        }
+        tvTf.text = m?.let { durShort(it.expiry) } ?: ""
+    }
+
+    private fun tint(m: Int) {
+        if (m == tintMode) return
+        tintMode = m
+        val end = Color.parseColor("#EE1B1245")
+        val start = when (m) { 1 -> Color.parseColor("#EE0E5A3E"); 2 -> Color.parseColor("#EEA81E52"); else -> Color.parseColor("#EE3A1F8F") }
+        root.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(start, end)).apply { cornerRadius = dp(20).toFloat(); setStroke(dp(1), Color.parseColor("#88FFFFFF")) }
+    }
+
+    private fun setPill(t: String, c: Int) {
+        tvSig.text = t; tvSig.setTextColor(c)
+        tvSig.background = GradientDrawable().apply { cornerRadius = dp(22).toFloat(); setColor(Color.parseColor("#22FFFFFF")); setStroke(dp(2), c) }
+    }
+
+    private fun setBubble(c: Int) { if (::bubbleRing.isInitialized) bubbleRing.setStroke(dp(3), c) }
+
+    private fun syncFx() {
+        val f = fx ?: return
+        val want = scanning && !inTrade && !armed && resultView == null && calib == null && prefs.getBoolean("scanFx", true)
+        if (want) {
+            if (f.visibility != View.VISIBLE) {
+                val r = chartRegion
+                f.setRegion((r?.top ?: (scrH * .12).toInt()).toFloat(), (r?.bottom ?: (scrH * .66).toInt()).toFloat())
+                f.alpha = 1f; f.visibility = View.VISIBLE; f.start()
+            }
+        } else if (f.visibility == View.VISIBLE) { f.visibility = View.INVISIBLE; f.stop() }
+    }
+
+    private fun onBubbleTap() {
+        if (calib != null) return
+        if (!scanning) {
+            scanning = true; panel?.visibility = View.VISIBLE; tvStatus.text = "SCANNING…"; setPill("SCAN", purple)
+        } else panel?.visibility = if (panel?.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        syncFx()
+    }
+
+    private fun stopScan() {
+        scanning = false; if (armed) disarm("")
+        panel?.visibility = View.GONE; ring.score = 0; tint(0); setPill("SCAN", purple); setBubble(purple); syncFx()
+    }
+
+    private fun buildFx() {
+        val v = ScanFxView(this); v.visibility = View.INVISIBLE; fx = v
+        wm.addView(v, WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT))
+    }
+
+    private fun buildBubble() {
+        bubbleLp = WindowManager.LayoutParams(dp(58), dp(58), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = dp(8); y = dp(220) }
+        bubbleRing = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.parseColor("#101A3A")); setStroke(dp(3), purple) }
+        val iv = ImageView(this).apply {
+            setImageResource(R.drawable.eagle_logo); scaleType = ImageView.ScaleType.CENTER_CROP
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() { override fun getOutline(v: View, o: Outline) { o.setOval(0, 0, v.width, v.height) } }
+        }
+        val fl = FrameLayout(this).apply { background = bubbleRing; setPadding(dp(5), dp(5), dp(5), dp(5)) }
+        fl.addView(iv, FrameLayout.LayoutParams(-1, -1))
+        var ox = 0; var oy = 0; var tx = 0f; var ty = 0f; var moved = false; var downAt = 0L
+        fl.setOnTouchListener { _, e ->
             when (e.action) {
-                MotionEvent.ACTION_DOWN -> { ox = lp.x; oy = lp.y; tx = e.rawX; ty = e.rawY }
-                MotionEvent.ACTION_MOVE -> { lp.x = ox + (e.rawX - tx).toInt(); lp.y = oy + (e.rawY - ty).toInt(); wm.updateViewLayout(root, lp) }
+                MotionEvent.ACTION_DOWN -> { ox = bubbleLp.x; oy = bubbleLp.y; tx = e.rawX; ty = e.rawY; moved = false; downAt = e.eventTime }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - tx; val dy = e.rawY - ty
+                    if (abs(dx) > 10 || abs(dy) > 10) moved = true
+                    if (moved) { bubbleLp.x = ox + dx.toInt(); bubbleLp.y = oy + dy.toInt(); wm.updateViewLayout(fl, bubbleLp) }
+                }
+                MotionEvent.ACTION_UP -> if (!moved) { if (e.eventTime - downAt > 800) stopSelf() else onBubbleTap() }
             }
             true
         }
-        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        bubble = fl
+        wm.addView(fl, bubbleLp)
+    }
+
+    private fun buildPanel() {
+        panelLp = WindowManager.LayoutParams(dp(300), -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = dp(12); y = dp(120) }
+        root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), dp(12)) }
+        tint(0)
+        fun icon(t: String, f: () -> Unit) = TextView(this).apply { text = t; setTextColor(Color.WHITE); textSize = 16f; setPadding(dp(8), 0, dp(8), 0); setOnClickListener { f() } }
+        fun tv(sz: Float, col: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply { textSize = sz; setTextColor(col); if (bold) typeface = Typeface.DEFAULT_BOLD }
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(tv(13f, Color.parseColor("#E0A8FF"), true).apply { text = "⌃ AutoBot Pro" }, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(icon("⚙") { startCalibration() })
+        head.addView(icon("–") { panel?.visibility = View.GONE })
+        head.addView(icon("✕") { if (!inTrade) stopScan() })
+        var ox = 0; var oy = 0; var tx = 0f; var ty = 0f
+        head.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> { ox = panelLp.x; oy = panelLp.y; tx = e.rawX; ty = e.rawY }
+                MotionEvent.ACTION_MOVE -> { panelLp.x = ox + (e.rawX - tx).toInt(); panelLp.y = oy + (e.rawY - ty).toInt(); wm.updateViewLayout(root, panelLp) }
+            }
+            true
+        }
         ring = ScoreRingView(this)
-        row.addView(ring, LinearLayout.LayoutParams(dp(92), dp(92)))
+        tvPair = tv(16f, Color.WHITE, true).apply { text = "Detecting market…" }
+        tvBadge = tv(9f, Color.BLACK, true).apply { setPadding(dp(7), dp(2), dp(7), dp(2)); visibility = View.GONE }
+        tvTf = tv(13f, Color.LTGRAY, true).apply { setPadding(dp(8), 0, 0, 0) }
+        tvSig = tv(18f, Color.WHITE, true).apply { setPadding(dp(16), dp(5), dp(16), dp(5)); gravity = Gravity.CENTER }
+        setPill("SCAN", purple)
+        val badgeRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; addView(tvBadge); addView(tvTf) }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
-        tvSig = TextView(this).apply { text = "SCANNING"; textSize = 22f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }
-        col.addView(tvSig)
-        tvDuration=TextView(this).apply { text="Timeframe / expiry unknown"; textSize=11f; setTextColor(Color.LTGRAY) }; col.addView(tvDuration)
-        row.addView(col)
+        col.addView(tvPair); col.addView(badgeRow, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(3) })
+        col.addView(tvSig, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        row.addView(ring, LinearLayout.LayoutParams(dp(92), dp(92))); row.addView(col)
         bar = BarView(this)
-        tvStatus = TextView(this).apply { text = "Tap ⚙ to calibrate"; textSize = 10f; setTextColor(Color.LTGRAY); typeface = Typeface.DEFAULT_BOLD }
-        tvStats = TextView(this).apply { text = "W $wins · L $losses · ? $unknown"; textSize = 10f; setTextColor(Color.LTGRAY) }
-        val foot = LinearLayout(this)
-        foot.addView(tvStatus, LinearLayout.LayoutParams(0, -2, 1f)); foot.addView(tvStats)
-        tvMarket=TextView(this).apply { text="Detecting market…"; textSize=12f; setTextColor(Color.LTGRAY) }
-        body.addView(tvMarket)
-        body.addView(row)
-        body.addView(bar, LinearLayout.LayoutParams(-1, dp(5)).apply { topMargin = dp(8); bottomMargin = dp(4) })
-        body.addView(foot)
-        root.addView(head); root.addView(body)
+        tvStatus = tv(10f, Color.LTGRAY, true).apply { text = "Tap bubble to scan" }
+        tvTimer = tv(13f, Color.WHITE, true)
+        tvStart = tv(10f, Color.LTGRAY)
+        tvStats = tv(10f, Color.LTGRAY).apply { text = "W $wins · L $losses" }
+        val r3 = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        r3.addView(tvStatus, LinearLayout.LayoutParams(0, -2, 1f)); r3.addView(tvTimer)
+        val r4 = LinearLayout(this)
+        r4.addView(tvStart, LinearLayout.LayoutParams(0, -2, 1f)); r4.addView(tvStats)
+        root.addView(head); root.addView(row)
+        root.addView(bar, LinearLayout.LayoutParams(-1, dp(5)).apply { topMargin = dp(8); bottomMargin = dp(4) })
+        root.addView(r3); root.addView(r4)
+        root.visibility = View.GONE
         panel = root
-        wm.addView(root, lp)
+        wm.addView(root, panelLp)
+    }
+
+    private fun showResult(res: Int, delta: Double?, bal: Double?) {
+        val c = when (res) { 1 -> green; -1 -> red; else -> Color.LTGRAY }
+        val title = when (res) { 1 -> "TRADE WIN"; -1 -> "TRADE LOSS"; 0 -> "DRAW"; else -> "RESULT UNKNOWN" }
+        val amt = if (delta != null) (if (delta >= 0) "+$" else "-$") + "%,.2f".format(abs(delta)) else "ESTIMATED"
+        fun t(s: String, sz: Float, col: Int, bold: Boolean = true) = TextView(this).apply { text = s; textSize = sz; setTextColor(col); if (bold) typeface = Typeface.DEFAULT_BOLD }
+        fun cell(label: String, value: String, vc: Int = Color.WHITE) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(6), dp(12), dp(6))
+            addView(t(label, 9f, Color.LTGRAY)); addView(t(value, 13f, vc))
+        }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(18), dp(10), dp(18), dp(16)); background = shape("#F2101A3A", 22, "#99FFFFFF") }
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(t("⌃ AutoBot Pro", 13f, Color.parseColor("#E0A8FF")), LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(t("✕", 16f, Color.WHITE).apply { setPadding(dp(8), dp(4), dp(4), dp(4)); setOnClickListener { runCatching { wm.removeView(box) }; resultView = null; syncFx() } })
+        box.addView(head, LinearLayout.LayoutParams(-1, -2))
+        val badge = t(when (res) { 1 -> "✓"; -1 -> "✕"; else -> "=" }, 34f, c).apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.parseColor("#22FFFFFF")); setStroke(dp(3), c) }
+        }
+        box.addView(badge, LinearLayout.LayoutParams(dp(72), dp(72)).apply { topMargin = dp(10) })
+        box.addView(t(title, 20f, c).apply { setPadding(0, dp(8), 0, 0) })
+        box.addView(t(amt, 30f, Color.WHITE))
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = shape("#33FFFFFF", 14, "#44FFFFFF") }
+        val r1 = LinearLayout(this); val r2 = LinearLayout(this)
+        r1.addView(cell("ASSET", tradeMarket?.asset ?: "—"), LinearLayout.LayoutParams(0, -2, 1f))
+        r1.addView(cell("DIRECTION", if (tradeCall) "BUY" else "SELL", if (tradeCall) green else red), LinearLayout.LayoutParams(0, -2, 1f))
+        r2.addView(cell("DURATION", durLong(tradeDuration)), LinearLayout.LayoutParams(0, -2, 1f))
+        r2.addView(cell("BALANCE", if (bal != null) "$" + "%,.2f".format(bal) else "—"), LinearLayout.LayoutParams(0, -2, 1f))
+        grid.addView(r1); grid.addView(r2)
+        box.addView(grid, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        box.addView(t("✓ AUTO CLOSE", 11f, c).apply { setPadding(dp(14), dp(4), dp(14), dp(4)); background = shape("#22FFFFFF", 16, "#88" + String.format("%06X", c and 0xFFFFFF)) },
+            LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(10) })
+        val pb = BarView(this).apply { color = c }
+        box.addView(pb, LinearLayout.LayoutParams(-1, dp(4)).apply { topMargin = dp(8) })
+        ValueAnimator.ofFloat(0f, 1f).apply { duration = 6000; addUpdateListener { pb.progress = it.animatedValue as Float }; start() }
+        val lp = WindowManager.LayoutParams(dp(300), -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.CENTER }
+        wm.addView(box, lp)
+        resultView = box
+        h.postDelayed({ if (resultView === box) { runCatching { wm.removeView(box) }; resultView = null; syncFx() } }, 6000)
     }
 
     private fun startCalibration() {
-        if(inTrade)return
-        val steps = listOf("Drag from chart top-left to bottom-right")
-        var step = 2; var sx = 0f; var sy = 0f
+        if (inTrade) return
+        var sx = 0f; var sy = 0f
         panel?.visibility = View.GONE
-        val tv = TextView(this).apply { text = steps[0]; setTextColor(Color.WHITE); textSize = 20f; gravity = Gravity.CENTER; setBackgroundColor(Color.parseColor("#B0000000")) }
+        val tv = TextView(this).apply { text = "Drag from chart top-left to bottom-right"; setTextColor(Color.WHITE); textSize = 20f; gravity = Gravity.CENTER; setBackgroundColor(Color.parseColor("#B0000000")) }
+        calib = tv; syncFx()
         tv.setOnTouchListener { _, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY }
                 MotionEvent.ACTION_UP -> {
-                    val ed = prefs.edit()
-                    when (step) {
-                        0 -> ed.putInt("bx", sx.toInt()).putInt("by", sy.toInt())
-                        1 -> ed.putInt("sx", sx.toInt()).putInt("sy", sy.toInt())
-                        else -> ed.putInt("cL", minOf(sx, e.rawX).toInt()).putInt("cT", minOf(sy, e.rawY).toInt())
-                            .putInt("cR", maxOf(sx, e.rawX).toInt()).putInt("cB", maxOf(sy, e.rawY).toInt())
-                    }
-                    ed.apply(); step++
-                    if (step > 2) { wm.removeView(tv); calib = null; panel?.visibility = View.VISIBLE } else tv.text = steps[0]
+                    prefs.edit().putInt("cL", minOf(sx, e.rawX).toInt()).putInt("cT", minOf(sy, e.rawY).toInt())
+                        .putInt("cR", maxOf(sx, e.rawX).toInt()).putInt("cB", maxOf(sy, e.rawY).toInt()).apply()
+                    wm.removeView(tv); calib = null; panel?.visibility = View.VISIBLE; syncFx()
                 }
             }
             true
         }
-        calib = tv
         wm.addView(tv, WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT))
     }
 
     override fun onDestroy() {
         h.removeCallbacksAndMessages(null)
-        if(inTrade) { prefs.edit().putBoolean("paperPending",true).apply(); inTrade=false }
+        if (inTrade) { prefs.edit().putBoolean("paperPending", true).apply(); inTrade = false }
         ocr.close()
-        if (::wm.isInitialized) { runCatching { wm.removeView(panel) }; runCatching { wm.removeView(calib) }; runCatching { wm.removeView(resultView) } }
-        runCatching { vd?.release() }; runCatching { reader?.close() }; runCatching { proj?.stop() }; proj=null
+        if (::wm.isInitialized) { for (v in listOf(panel, bubble, fx, calib, resultView)) runCatching { wm.removeView(v) } }
+        runCatching { vd?.release() }; runCatching { reader?.close() }; runCatching { proj?.stop() }; proj = null
         super.onDestroy()
     }
 }

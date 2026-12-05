@@ -1,5 +1,6 @@
 package com.vijin.autobot
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.*
 import android.view.View
@@ -40,5 +41,46 @@ class BarView(c: Context) : View(c) {
         cv.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, p)
         p.color = color
         cv.drawRoundRect(0f, 0f, width * progress, height.toFloat(), r, r, p)
+    }
+}
+
+/** Neon scan effect drawn over the chart area while the bot is hunting for a setup. */
+class ScanFxView(c: Context) : View(c) {
+    private var top0 = 0f
+    private var bot0 = 0f
+    private var t = 0f
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val d = resources.displayMetrics.density
+    private val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = 1800; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE
+        addUpdateListener { t = it.animatedValue as Float; invalidate() }
+    }
+    fun setRegion(a: Float, b: Float) { top0 = a; bot0 = b }
+    fun start() { if (!anim.isStarted) anim.start() }
+    fun stop() { anim.cancel() }
+    private fun band(cv: Canvas, y: Float, half: Float, rgb: Int) {
+        val c = rgb and 0x00FFFFFF
+        p.shader = LinearGradient(0f, y - half, 0f, y + half, intArrayOf(c, (0x99 shl 24) or c, c), floatArrayOf(0f, .5f, 1f), Shader.TileMode.CLAMP)
+        cv.drawRect(0f, y - half, width.toFloat(), y + half, p)
+        p.shader = null
+    }
+    override fun onDraw(cv: Canvas) {
+        if (bot0 <= top0) return
+        val w = width.toFloat()
+        p.style = Paint.Style.FILL
+        band(cv, top0, 26 * d, 0x00E5FF); band(cv, bot0, 26 * d, 0xFF4DE1)
+        p.color = Color.parseColor("#00E5FF"); cv.drawRect(0f, top0 - d, w, top0 + d, p)
+        p.color = Color.parseColor("#FF4DE1"); cv.drawRect(0f, bot0 - d, w, bot0 + d, p)
+        val y = top0 + (bot0 - top0) * t
+        band(cv, y, 40 * d, 0x00E5FF)
+        p.color = Color.WHITE; cv.drawRect(0f, y - d, w, y + d, p)
+        p.textAlign = Paint.Align.CENTER; p.isFakeBoldText = true; p.color = Color.WHITE
+        p.setShadowLayer(14 * d, 0f, 0f, Color.parseColor("#00E5FF"))
+        val cy = (top0 + bot0) / 2
+        p.textSize = 26 * d
+        cv.drawText("AutoBot Pro", w / 2, cy, p)
+        p.textSize = 13 * d; p.letterSpacing = 0.5f; p.alpha = (120 + 135 * t).toInt()
+        cv.drawText("SCANNING", w / 2, cy + 28 * d, p)
+        p.clearShadowLayer(); p.alpha = 255; p.letterSpacing = 0f
     }
 }
