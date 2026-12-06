@@ -48,6 +48,7 @@ class OverlayService : Service() {
     private lateinit var bar: BarView
     private lateinit var tvPair: TextView
     private lateinit var tvBadge: TextView
+    private lateinit var tvOtc: TextView
     private lateinit var tvTf: TextView
     private lateinit var tvSig: TextView
     private lateinit var tvStatus: TextView
@@ -226,7 +227,7 @@ class OverlayService : Service() {
         buyPt = only(Regex("(?i)\\b(buy|up)\\b")); sellPt = only(Regex("(?i)\\b(sell|down)\\b"))
         demoShown = visible.any { (it.boundingBox?.top ?: 0) < bmp.height * .25 && Regex("(?i)\\bdemo\\b").containsMatchIn(it.text) }
         if (demoShown) acct = "DEMO" else if (visible.any { (it.boundingBox?.top ?: 9999) < bmp.height * .25 && Regex("(?i)\\b(live|real)\\b").containsMatchIn(it.text) }) acct = "LIVE"
-        tvTitle.text = "⌃ AutoBot Pro" + (if (acct.isNotEmpty()) " · $acct" else "")
+        tvTitle.text = "AutoBot Pro" + (if (acct.isNotEmpty()) " · $acct" else "")
         val numRe = Regex("""(\d{1,3}(?:[ ,]\d{3})+|\d+)\.\d{2}\b""")
         val bal = visible.filter { (it.boundingBox?.top ?: 9999) < bmp.height * .22 }
             .firstNotNullOfOrNull { numRe.find(it.text)?.value?.replace(",", "")?.replace(" ", "")?.toDoubleOrNull() }
@@ -359,8 +360,10 @@ class OverlayService : Service() {
     // ---------- UI ----------
     private fun showMarket() {
         val m = market
-        tvPair.text = m?.asset ?: "Detecting market…"
-        tvPair.setTextColor(if (m != null && m.asset.endsWith("OTC")) Color.parseColor("#FFB74D") else Color.WHITE)
+        val otc = m != null && m.asset.endsWith("OTC")
+        tvPair.text = if (m == null) "Detecting market…" else m.asset.removeSuffix(" OTC")
+        tvPair.setTextColor(if (otc) Color.parseColor("#FFB74D") else Color.WHITE)
+        tvOtc.visibility = if (otc) View.VISIBLE else View.GONE
         tvBadge.visibility = View.GONE
         tvTf.text = m?.let { durShort(it.expiry) } ?: ""
     }
@@ -473,7 +476,7 @@ class OverlayService : Service() {
         fun icon(t: String, f: () -> Unit) = TextView(this).apply { text = t; setTextColor(Color.WHITE); textSize = 16f; setPadding(dp(8), 0, dp(8), 0); setOnClickListener { f() } }
         fun tv(sz: Float, col: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply { textSize = sz; setTextColor(col); if (bold) typeface = Typeface.DEFAULT_BOLD }
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        tvTitle = tv(13f, Color.parseColor("#E0A8FF"), true).apply { text = "⌃ AutoBot Pro" }
+        tvTitle = tv(13f, Color.parseColor("#E0A8FF"), true).apply { text = "AutoBot Pro" }
         head.addView(tvTitle, LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(icon("⚙") { startCalibration() })
         head.addView(icon("–") { panel?.visibility = View.GONE })
@@ -488,13 +491,15 @@ class OverlayService : Service() {
         }
         ring = ScoreRingView(this)
         tvPair = tv(16f, Color.WHITE, true).apply { text = "Detecting market…" }
+        tvOtc = tv(20f, Color.WHITE, true).apply { text = "OTC"; visibility = View.GONE }
         tvBadge = tv(9f, Color.BLACK, true).apply { setPadding(dp(7), dp(2), dp(7), dp(2)); visibility = View.GONE }
         tvTf = tv(13f, Color.LTGRAY, true).apply { setPadding(dp(8), 0, 0, 0) }
         tvSig = tv(18f, Color.WHITE, true).apply { setPadding(dp(16), dp(5), dp(16), dp(5)); gravity = Gravity.CENTER }
         setPill("SCAN", purple)
         val badgeRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; addView(tvBadge); addView(tvTf) }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
-        col.addView(tvPair); col.addView(badgeRow, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(3) })
+        val pairRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; addView(tvPair); addView(tvOtc, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) }) }
+        col.addView(pairRow); col.addView(badgeRow, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(3) })
         col.addView(tvSig, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         row.addView(ring, LinearLayout.LayoutParams(dp(92), dp(92))); row.addView(col)
@@ -527,7 +532,7 @@ class OverlayService : Service() {
         }
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(18), dp(10), dp(18), dp(16)); background = shape("#F2101A3A", 22, "#99FFFFFF") }
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(t("⌃ AutoBot Pro", 13f, Color.parseColor("#E0A8FF")), LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(t("AutoBot Pro", 13f, Color.parseColor("#E0A8FF")), LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(t("✕", 16f, Color.WHITE).apply { setPadding(dp(8), dp(4), dp(4), dp(4)); setOnClickListener { runCatching { wm.removeView(box) }; resultView = null; syncFx() } })
         box.addView(head, LinearLayout.LayoutParams(-1, -2))
         val badge = t(when (res) { 1 -> "✓"; -1 -> "✕"; else -> "=" }, 34f, c).apply {
