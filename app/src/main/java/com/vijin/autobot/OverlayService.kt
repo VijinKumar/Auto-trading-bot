@@ -74,6 +74,9 @@ class OverlayService : Service() {
     private var chartRegion: Rect? = null
     private var buyPt: Point? = null; private var sellPt: Point? = null; private var demoShown = false
     private var tintMode = -1
+    private var acct = ""
+    private var armedTf = 0
+    private lateinit var tvTitle: TextView
 
     private val green = Color.parseColor("#3DDC84")
     private val red = Color.parseColor("#FF4D6D")
@@ -138,7 +141,7 @@ class OverlayService : Service() {
             if (armed) {
                 val left = entryAt - nowEl
                 tvTimer.text = "TRADE IN ${mmss(left)}"
-                val fr = (armedCtx?.frame ?: 0) * 1000L
+                val fr = armedTf * 1000L
                 bar.progress = if (fr > 0) 1f - left.coerceIn(0, fr) / fr.toFloat() else 0f
                 if (left <= 0) fire(nowEl)
             } else if (inTrade) {
@@ -202,7 +205,6 @@ class OverlayService : Service() {
         val capturedAt = SystemClock.elapsedRealtime()
         if (bmp == null) {
             if (inTrade && capturedAt >= tradeEnd + 6000) settle(2, null, null)
-            else if (!inTrade) { candidate = null; confirmations = 0 }
             return
         }
         busy = true
@@ -223,6 +225,8 @@ class OverlayService : Service() {
         }
         buyPt = only(Regex("(?i)\\b(buy|up)\\b")); sellPt = only(Regex("(?i)\\b(sell|down)\\b"))
         demoShown = visible.any { (it.boundingBox?.top ?: 0) < bmp.height * .25 && Regex("(?i)\\bdemo\\b").containsMatchIn(it.text) }
+        if (demoShown) acct = "DEMO" else if (visible.any { (it.boundingBox?.top ?: 9999) < bmp.height * .25 && Regex("(?i)\\b(live|real)\\b").containsMatchIn(it.text) }) acct = "LIVE"
+        tvTitle.text = "⌃ AutoBot Pro" + (if (acct.isNotEmpty()) " · $acct" else "")
         val numRe = Regex("""(\d{1,3}(?:[ ,]\d{3})+|\d+)\.\d{2}\b""")
         val bal = visible.filter { (it.boundingBox?.top ?: 9999) < bmp.height * .22 }
             .firstNotNullOfOrNull { numRe.find(it.text)?.value?.replace(",", "")?.replace(" ", "")?.toDoubleOrNull() }
@@ -250,14 +254,31 @@ class OverlayService : Service() {
         ring.accent = col; bar.color = col
         setPill(if (sig.call) "▲ CALL" else "▼ PUT", col); tint(if (sig.call) 1 else 2); setBubble(col)
         if (lossRun >= prefs.getInt("maxLoss", 3).coerceAtLeast(1)) { if (armed) disarm(""); tvStatus.text = "STOPPED: loss limit"; return }
-        val good = sig.score >= prefs.getInt("minScore", 90).coerceIn(90, 100)
+        val good = sig.score >= minScore()
         if (armed) { if (!good || sig.call != armedCall) disarm("Setup lost - rescanning"); return }
-        if (good && now >= cooldown) arm(sig, mk, now) else tvStatus.text = if (good) "COOLDOWN…" else "SCANNING · NO SETUP YET"
+        if (good && now >= cooldown) {
+            val blk = autoBlocker(sig)
+            if (blk != null) tvStatus.text = blk else arm(sig, mk, now)
+        } else tvStatus.text = if (good) "COOLDOWN…" else "SCORE ${sig.score} < ${minScore()} · NO SETUP YET"
     }
 
     // ---------- trade flow ----------
+    private fun minScore() = prefs.getInt("minScore", 80).coerceIn(70, 100)
+
+    private fun autoBlocker(sig: Signal): String? {
+        if (!prefs.getBoolean("auto", false)) return null
+        return when {
+            AutoTapService.instance == null -> "ENABLE ACCESSIBILITY (AUTO-TAP)"
+            !demoShown && !prefs.getBoolean("allowReal", false) -> "SWITCH TO DEMO ACCOUNT (or allow REAL)"
+            (if (sig.call) buyPt else sellPt) == null -> "BUY/SELL BUTTON NOT FOUND - MOVE PANEL"
+            placed >= prefs.getInt("maxTrades", 20) -> "TRADE LIMIT REACHED"
+            else -> null
+        }
+    }
     private fun arm(sig: Signal, ctx: MarketContext, now: Long) {
-        val fr = ctx.frame * 1000L
+        val tfSec = if (ctx.frame > 0) ctx.frame else prefs.getInt("tf", 0).let { if (it > 0) it else ctx.expiry }
+        armedTf = tfSec
+        val fr = tfSec * 1000L
         val wall = System.currentTimeMillis()
         var b = if (fr > 0) (wall / fr + 1) * fr else wall + 1500
         if (fr > 0 && b - wall < 1500) b += fr
@@ -275,7 +296,7 @@ class OverlayService : Service() {
     private fun fire(nowEl: Long) {
         armed = false
         val sg = lastSig; val cx = armedCtx
-        if (sg == null || cx == null || nowEl - lastSigAt > 3500 || sg.score < prefs.getInt("minScore", 90) || sg.call != armedCall) { disarm("Setup lost - rescanning"); return }
+        if (sg == null || cx == null || nowEl - lastSigAt > 3500 || sg.score < minScore() || sg.call != armedCall) { disarm("Setup lost - rescanning"); return }
         if (!enter(sg, cx, nowEl)) disarm(tvStatus.text.toString())
     }
 
@@ -283,17 +304,10 @@ class OverlayService : Service() {
         if (inTrade) return false
         live = prefs.getBoolean("auto", false)
         if (live) {
-            val svc = AutoTapService.instance
-            val pt = if (sig.call) buyPt else sellPt
-            val msg = when {
-                svc == null -> "Enable accessibility (step 2)"
-                pt == null -> "BUY/SELL not found - move panel"
-                !demoShown && !prefs.getBoolean("allowReal", false) -> "DEMO account required"
-                placed >= prefs.getInt("maxTrades", 20) -> "Trade limit reached"
-                else -> null
-            }
+            val msg = autoBlocker(sig)
             if (msg != null) { tvStatus.text = msg; return false }
-            svc!!.tap(pt!!.x.toFloat(), pt.y.toFloat()); placed++
+            val pt = if (sig.call) buyPt else sellPt
+            AutoTapService.instance!!.tap(pt!!.x.toFloat(), pt.y.toFloat()); placed++
         }
         balBefore = balance; balMid = null
         inTrade = true; tradeCall = sig.call; entryY = sig.closeY
@@ -346,12 +360,8 @@ class OverlayService : Service() {
     private fun showMarket() {
         val m = market
         tvPair.text = m?.asset ?: "Detecting market…"
-        if (m == null) tvBadge.visibility = View.GONE else {
-            val otc = m.asset.endsWith("OTC")
-            tvBadge.text = if (otc) "OTC MARKET" else "REAL MARKET"
-            tvBadge.background = shape(if (otc) "#FF9F1C" else "#2ECC71", 8)
-            tvBadge.visibility = View.VISIBLE
-        }
+        tvPair.setTextColor(if (m != null && m.asset.endsWith("OTC")) Color.parseColor("#FFB74D") else Color.WHITE)
+        tvBadge.visibility = View.GONE
         tvTf.text = m?.let { durShort(it.expiry) } ?: ""
     }
 
@@ -432,7 +442,7 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = dp(8); y = dp(220) }
         bubbleRing = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.parseColor("#101A3A")); setStroke(dp(3), purple) }
         val iv = ImageView(this).apply {
-            setImageResource(R.drawable.eagle_logo); scaleType = ImageView.ScaleType.CENTER_CROP
+            setImageResource(R.drawable.bubble_logo); scaleType = ImageView.ScaleType.CENTER_CROP
             clipToOutline = true
             outlineProvider = object : ViewOutlineProvider() { override fun getOutline(v: View, o: Outline) { o.setOval(0, 0, v.width, v.height) } }
         }
@@ -463,7 +473,8 @@ class OverlayService : Service() {
         fun icon(t: String, f: () -> Unit) = TextView(this).apply { text = t; setTextColor(Color.WHITE); textSize = 16f; setPadding(dp(8), 0, dp(8), 0); setOnClickListener { f() } }
         fun tv(sz: Float, col: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply { textSize = sz; setTextColor(col); if (bold) typeface = Typeface.DEFAULT_BOLD }
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(tv(13f, Color.parseColor("#E0A8FF"), true).apply { text = "⌃ AutoBot Pro" }, LinearLayout.LayoutParams(0, -2, 1f))
+        tvTitle = tv(13f, Color.parseColor("#E0A8FF"), true).apply { text = "⌃ AutoBot Pro" }
+        head.addView(tvTitle, LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(icon("⚙") { startCalibration() })
         head.addView(icon("–") { panel?.visibility = View.GONE })
         head.addView(icon("✕") { if (!inTrade) stopScan() })

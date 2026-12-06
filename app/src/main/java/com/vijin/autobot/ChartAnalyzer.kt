@@ -11,7 +11,10 @@ data class Signal(val call: Boolean, val score: Int, val closeY: Int)
 
 /** Reads candle colours from a screenshot of the chart area. The score is a heuristic, NOT a win probability. */
 object ChartAnalyzer {
-    private fun bull(p: Int) = Color.green(p) >= 105 && Color.green(p) > Color.red(p)*1.35 && Color.green(p) > Color.blue(p)*1.15
+    private fun bull(p: Int): Boolean {
+        val r = Color.red(p); val g = Color.green(p); val b = Color.blue(p)
+        return (g >= 105 && g > r * 1.35 && g > b * 1.15) || (g >= 170 && b >= 170 && r <= 150 && abs(g - b) <= 40)
+    }
     private fun bear(p: Int) = Color.red(p) >= 145 && Color.red(p) > Color.green(p)*1.45 && Color.red(p) > Color.blue(p)*1.35
 
     fun analyze(bmp: Bitmap): Signal? {
@@ -21,6 +24,7 @@ object ChartAnalyzer {
         val bu = IntArray(w); val be = IntArray(w)
         for (y in 0 until h) { val o = y * w; for (x in 0 until w) { val p = px[o + x]; if (bull(p)) bu[x]++ else if (bear(p)) be[x]++ } }
         val candles = ArrayList<Candle>()
+        val maxW = max(60, w / 8)
         var x = 0
         while (x < w) {
             val t = when { bu[x] >= 6 && bu[x] >= be[x] -> 1; be[x] >= 6 -> -1; else -> 0 }
@@ -31,7 +35,7 @@ object ChartAnalyzer {
                 if (n) e++ else break
             }
             val cw = e - x + 1
-            if (cw >= 5) {
+            if (cw in 5..maxW) {
                 var top = -1; var bot = -1
                 for (y in 0 until h) {
                     var c = 0; val o = y * w

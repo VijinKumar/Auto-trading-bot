@@ -83,13 +83,13 @@ class MainActivity : Activity() {
         parent.addView(r)
     }
 
-    private fun stepper(parent: LinearLayout, label: String, key: String, def: Int, lo: Int, hi: Int) {
+    private fun stepper(parent: LinearLayout, label: String, key: String, def: Int, lo: Int, hi: Int, step: Int = 1) {
         var v = prefs.getInt(key, def).coerceIn(lo, hi)
         val value = txt("$v", 16f, Color.WHITE, true).apply { gravity = Gravity.CENTER; minWidth = dp(44) }
         fun set(n: Int) { v = n.coerceIn(lo, hi); value.text = "$v"; prefs.edit().putInt(key, v).apply() }
         val r = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(12), 0, 0) }
         r.addView(txt(label, 13f, Color.LTGRAY), LinearLayout.LayoutParams(0, -2, 1f))
-        r.addView(pill("−", accent) { set(v - 1) }); r.addView(value); r.addView(pill("+", accent) { set(v + 1) })
+        r.addView(pill("−", accent) { set(v - step) }); r.addView(value); r.addView(pill("+", accent) { set(v + step) })
         parent.addView(r)
     }
 
@@ -116,15 +116,10 @@ class MainActivity : Activity() {
 
         // header
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val logo = ImageView(this).apply {
-            setImageResource(R.drawable.eagle_logo); scaleType = ImageView.ScaleType.CENTER_CROP
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.parseColor("#101A3A")); setStroke(dp(3), accent) }
-            setPadding(dp(4), dp(4), dp(4), dp(4)); clipToOutline = true
-            outlineProvider = object : ViewOutlineProvider() { override fun getOutline(v: View, o: Outline) { o.setOval(0, 0, v.width, v.height) } }
-        }
-        head.addView(logo, LinearLayout.LayoutParams(dp(56), dp(56)))
+        val logo = ImageView(this).apply { setImageResource(R.drawable.eagle_logo); scaleType = ImageView.ScaleType.FIT_CENTER }
+        head.addView(logo, LinearLayout.LayoutParams(dp(64), dp(64)))
         val tcol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
-        tcol.addView(txt("AutoBot Pro", 24f, Color.WHITE, true)); tcol.addView(txt("V2.5.1 · Quotex & Pocket Option scanner", 11f, Color.GRAY))
+        tcol.addView(txt("AutoBot Pro", 24f, Color.WHITE, true)); tcol.addView(txt("V2.6 · Quotex & Pocket Option scanner", 11f, Color.GRAY))
         head.addView(tcol, LinearLayout.LayoutParams(0, -2, 1f))
         modeChip = txt("", 11f, accent, true).apply { setPadding(dp(10), dp(5), dp(10), dp(5)) }
         head.addView(modeChip); refreshChip()
@@ -170,22 +165,23 @@ class MainActivity : Activity() {
 
         // strategy
         val st = box(root, "STRATEGY")
-        val minScore = prefs.getInt("minScore", 90).coerceIn(90, 100)
+        val minScore = prefs.getInt("minScore", 80).coerceIn(70, 100)
         val scoreRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(10), 0, 0) }
         val scoreVal = txt("$minScore", 16f, Color.WHITE, true)
         scoreRow.addView(txt("Minimum score to trade", 13f, Color.LTGRAY), LinearLayout.LayoutParams(0, -2, 1f)); scoreRow.addView(scoreVal)
         st.addView(scoreRow)
         st.addView(SeekBar(this).apply {
-            max = 10; progress = minScore - 90
+            max = 30; progress = minScore - 70
             progressTintList = ColorStateList.valueOf(accent); thumbTintList = ColorStateList.valueOf(accent)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) { scoreVal.text = "${90 + p}"; prefs.edit().putInt("minScore", 90 + p).apply() }
+                override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) { scoreVal.text = "${70 + p}"; prefs.edit().putInt("minScore", 70 + p).apply() }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
         })
         stepper(st, "Stop after N losses in a row", "maxLoss", 3, 1, 10)
         stepper(st, "Max trades per session", "maxTrades", 20, 1, 100)
+        stepper(st, "Candle timeframe, seconds (0 = same as trade time)", "tf", 0, 0, 300, 5)
 
         // trading mode
         val tm = box(root, "TRADING MODE")
