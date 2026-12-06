@@ -361,9 +361,9 @@ class OverlayService : Service() {
     private fun showMarket() {
         val m = market
         val otc = m != null && m.asset.endsWith("OTC")
-        tvPair.text = if (m == null) "Detecting market…" else m.asset.removeSuffix(" OTC")
+        tvPair.text = if (m == null) "Detecting market…" else m.asset
         tvPair.setTextColor(if (otc) Color.parseColor("#FFB74D") else Color.WHITE)
-        tvOtc.visibility = if (otc) View.VISIBLE else View.GONE
+        tvOtc.visibility = View.GONE
         tvBadge.visibility = View.GONE
         tvTf.text = m?.let { durShort(it.expiry) } ?: ""
     }
