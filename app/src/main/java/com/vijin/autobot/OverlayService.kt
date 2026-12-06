@@ -16,6 +16,8 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.util.DisplayMetrics
+import android.util.TypedValue
+import android.text.TextUtils
 import android.view.*
 import android.widget.*
 import androidx.core.app.ServiceCompat
@@ -365,7 +367,8 @@ class OverlayService : Service() {
         tvPair.setTextColor(if (otc) Color.parseColor("#FFB74D") else Color.WHITE)
         tvOtc.visibility = View.GONE
         tvBadge.visibility = View.GONE
-        tvTf.text = m?.let { durShort(it.expiry) } ?: ""
+        tvTf.text = m?.let { durShort(it.expiry) + (if (otc) " · OTC" else "") } ?: ""
+        if (!armed && !inTrade) tvStart.text = if (MarketReader.debug.isEmpty()) "" else "OCR: " + MarketReader.debug
     }
 
     private fun tint(m: Int) {
@@ -490,7 +493,7 @@ class OverlayService : Service() {
             true
         }
         ring = ScoreRingView(this)
-        tvPair = tv(16f, Color.WHITE, true).apply { text = "Detecting market…" }
+        tvPair = tv(16f, Color.WHITE, true).apply { text = "Detecting market…"; maxLines = 1; setAutoSizeTextTypeUniformWithConfiguration(11, 16, 1, TypedValue.COMPLEX_UNIT_SP) }
         tvOtc = tv(20f, Color.WHITE, true).apply { text = "OTC"; visibility = View.GONE }
         tvBadge = tv(9f, Color.BLACK, true).apply { setPadding(dp(7), dp(2), dp(7), dp(2)); visibility = View.GONE }
         tvTf = tv(13f, Color.LTGRAY, true).apply { setPadding(dp(8), 0, 0, 0) }
@@ -498,15 +501,15 @@ class OverlayService : Service() {
         setPill("SCAN", purple)
         val badgeRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; addView(tvBadge); addView(tvTf) }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
-        val pairRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; addView(tvPair); addView(tvOtc, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) }) }
-        col.addView(pairRow); col.addView(badgeRow, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(3) })
+        val pairRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; addView(tvPair, LinearLayout.LayoutParams(-1, -2)); addView(tvOtc, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) }) }
+        col.addView(pairRow, LinearLayout.LayoutParams(-1, -2)); col.addView(badgeRow, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(3) })
         col.addView(tvSig, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        row.addView(ring, LinearLayout.LayoutParams(dp(92), dp(92))); row.addView(col)
+        row.addView(ring, LinearLayout.LayoutParams(dp(92), dp(92))); row.addView(col, LinearLayout.LayoutParams(dp(180), -2))
         bar = BarView(this)
         tvStatus = tv(10f, Color.LTGRAY, true).apply { text = "Tap bubble to scan" }
         tvTimer = tv(13f, Color.WHITE, true)
-        tvStart = tv(10f, Color.LTGRAY)
+        tvStart = tv(10f, Color.LTGRAY).apply { isSingleLine = true; ellipsize = TextUtils.TruncateAt.END }
         tvStats = tv(10f, Color.LTGRAY)
         val r3 = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         r3.addView(tvStatus, LinearLayout.LayoutParams(0, -2, 1f)); r3.addView(tvTimer)

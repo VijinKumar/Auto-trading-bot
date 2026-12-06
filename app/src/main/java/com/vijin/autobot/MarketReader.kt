@@ -2,6 +2,7 @@ package com.vijin.autobot
 
 data class MarketContext(val broker:String,val asset:String,val frame:Int,val expiry:Int)
 object MarketReader {
+    @Volatile var debug = ""
     private val unit=Regex("""(?i)(?<![A-Z0-9])(?:([SMH])\s*(\d{1,3})|(\d{1,3})\s*(sec(?:onds?)?|min(?:utes?)?|hours?|[smh]))(?![A-Z0-9])""")
     private fun duration(s:String):Int? {
         val clock=Regex("""^\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$""").matchEntire(s)
@@ -24,7 +25,7 @@ object MarketReader {
         val pocketLayout=Regex("""(?i)\bpending\s*trade\b""").containsMatchIn(text) && Regex("""(?i)\btimer\b""").containsMatchIn(text) && Regex("""(?i)\binvestment\b""").containsMatchIn(text)
         val quotexLayout=Regex("""(?i)\bup\b""").containsMatchIn(text) && Regex("""(?i)\bdown\b""").containsMatchIn(text) && Regex("""(?i)\binvestment\b""").containsMatchIn(text)
         val broker=when {q && !p -> "Quotex";p && !q -> "Pocket Option";!q && !p && pocketLayout && !quotexLayout -> "Pocket Option (layout)";!q && !p && quotexLayout && !pocketLayout -> "Quotex (layout)";else -> return null}
-        val found=Regex("""(?im)\b([A-Z]{3})\s*/\s*([A-Z]{3})(?![A-Za-z])(\s*\(\s*(?:[O0]|[.…]|$)|\s+O(?:TC?)?(?![A-Za-z0-9]))?""").findAll(text).map{Pair(it.groupValues[1].uppercase()+"/"+it.groupValues[2].uppercase(),it.groupValues[3].isNotEmpty())}.toList()
+        val found=Regex("""(?im)\b([A-Z]{3})\s*/\s*([A-Z]{3})(?![A-Za-z])(\s*\(\s*(?:[O0]|[.…]|$)|\s+O(?:TC?)?(?![A-Za-z0-9]))?""").findAll(text).toList().also{ms->debug=ms.firstOrNull()?.let{text.substring(it.range.first,minOf(text.length,it.range.last+14)).replace("\n","|")}?:""}.map{Pair(it.groupValues[1].uppercase()+"/"+it.groupValues[2].uppercase(),it.groupValues[3].isNotEmpty())}.toList()
         val bases=found.map{it.first}.distinct()
         if(bases.size!=1)return null
         val assets=listOf(bases[0]+if(found.any{it.second}||Regex("""(?i)\bOTC\b""").containsMatchIn(text)||clean.any{Regex("""(?i)^(?:\(\s*(?:O|0|OT|OTC)[\s.…)]*|OTC)$""").matches(it)})" OTC" else "")
