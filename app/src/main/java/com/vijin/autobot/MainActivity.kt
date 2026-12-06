@@ -119,7 +119,7 @@ class MainActivity : Activity() {
         val logo = ImageView(this).apply { setImageResource(R.drawable.eagle_logo); scaleType = ImageView.ScaleType.FIT_CENTER }
         head.addView(logo, LinearLayout.LayoutParams(dp(64), dp(64)))
         val tcol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
-        tcol.addView(txt("AutoBot Pro", 24f, Color.WHITE, true)); tcol.addView(txt("V2.6.2 · Quotex & Pocket Option scanner", 11f, Color.GRAY))
+        tcol.addView(txt("AutoBot Pro", 24f, Color.WHITE, true)); tcol.addView(txt("V2.6.3 · Quotex & Pocket Option scanner", 11f, Color.GRAY))
         head.addView(tcol, LinearLayout.LayoutParams(0, -2, 1f))
         modeChip = txt("", 11f, accent, true).apply { setPadding(dp(10), dp(5), dp(10), dp(5)) }
         head.addView(modeChip); refreshChip()

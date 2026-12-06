@@ -27,7 +27,7 @@ object MarketReader {
         val found=Regex("""(?im)\b([A-Z]{3})\s*/\s*([A-Z]{3})(?![A-Za-z])(\s*\(\s*(?:[O0]|[.…]|$)|\s+O(?:TC?)?(?![A-Za-z0-9]))?""").findAll(text).map{Pair(it.groupValues[1].uppercase()+"/"+it.groupValues[2].uppercase(),it.groupValues[3].isNotEmpty())}.toList()
         val bases=found.map{it.first}.distinct()
         if(bases.size!=1)return null
-        val assets=listOf(bases[0]+if(found.any{it.second}||Regex("""(?i)\bOTC\b""").containsMatchIn(text))" OTC" else "")
+        val assets=listOf(bases[0]+if(found.any{it.second}||Regex("""(?i)\bOTC\b""").containsMatchIn(text)||clean.any{Regex("""(?i)^(?:\(\s*(?:O|0|OT|OTC)[\s.…)]*|OTC)$""").matches(it)})" OTC" else "")
         fun field(label:Regex):Int? {
             val values=clean.mapIndexedNotNull{i,line->
                 val m=label.find(line)?:return@mapIndexedNotNull null
