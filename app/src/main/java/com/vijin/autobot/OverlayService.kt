@@ -266,12 +266,13 @@ class OverlayService : Service() {
     }
 
     // ---------- trade flow ----------
+    private fun expOf(ctx: MarketContext) = if (ctx.expiry > 0) ctx.expiry else prefs.getInt("exp", 60)
     private fun minScore() = prefs.getInt("minScore", 80).coerceIn(70, 100)
 
     private fun autoBlocker(sig: Signal): String? {
         if (!prefs.getBoolean("auto", false)) return null
         return when {
-            AutoTapService.instance == null -> "ENABLE ACCESSIBILITY (AUTO-TAP)"
+            AutoTapService.instance == null -> "ENABLE ACCESSIBILITY - TAP HERE"
             !demoShown && !prefs.getBoolean("allowReal", false) -> "SWITCH TO DEMO ACCOUNT (or allow REAL)"
             (if (sig.call) buyPt else sellPt) == null -> "BUY/SELL BUTTON NOT FOUND - MOVE PANEL"
             placed >= prefs.getInt("maxTrades", 20) -> "TRADE LIMIT REACHED"
@@ -279,7 +280,7 @@ class OverlayService : Service() {
         }
     }
     private fun arm(sig: Signal, ctx: MarketContext, now: Long) {
-        val tfSec = if (ctx.frame > 0) ctx.frame else prefs.getInt("tf", 0).let { if (it > 0) it else ctx.expiry }
+        val tfSec = if (ctx.frame > 0) ctx.frame else prefs.getInt("tf", 0).let { if (it > 0) it else expOf(ctx) }
         armedTf = tfSec
         val fr = tfSec * 1000L
         val wall = System.currentTimeMillis()
@@ -314,7 +315,7 @@ class OverlayService : Service() {
         }
         balBefore = balance; balMid = null
         inTrade = true; tradeCall = sig.call; entryY = sig.closeY
-        tradeMarket = ctx; tradeRegion = chartRegion?.let { Rect(it) }; tradeDuration = ctx.expiry; tradeEnd = now + tradeDuration * 1000L
+        tradeMarket = ctx; tradeRegion = chartRegion?.let { Rect(it) }; tradeDuration = expOf(ctx); tradeEnd = now + tradeDuration * 1000L
         prefs.edit().putBoolean("paperPending", true).apply()
         tvStatus.text = if (live) (if (sig.call) "BUY PLACED" else "SELL PLACED") else if (sig.call) "PAPER BUY PLACED" else "PAPER SELL PLACED"
         tvStart.text = "STARTED ${clock(System.currentTimeMillis())}"
@@ -367,7 +368,7 @@ class OverlayService : Service() {
         tvPair.setTextColor(if (otc) Color.parseColor("#FFB74D") else Color.WHITE)
         tvOtc.visibility = View.GONE
         tvBadge.visibility = View.GONE
-        tvTf.text = m?.let { durShort(it.expiry) + (if (otc) " · OTC" else "") } ?: ""
+        tvTf.text = m?.let { (if (it.expiry > 0) durShort(it.expiry) else "—") + (if (otc) " · OTC" else "") } ?: ""
         if (!armed && !inTrade) tvStart.text = if (MarketReader.debug.isEmpty()) "" else "OCR: " + MarketReader.debug
     }
 
@@ -507,7 +508,8 @@ class OverlayService : Service() {
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         row.addView(ring, LinearLayout.LayoutParams(dp(92), dp(92))); row.addView(col, LinearLayout.LayoutParams(dp(180), -2))
         bar = BarView(this)
-        tvStatus = tv(10f, Color.LTGRAY, true).apply { text = "Tap bubble to scan" }
+        tvStatus = tv(10f, Color.LTGRAY, true).apply { text = "Tap bubble to scan"; setPadding(0, dp(5), 0, dp(5)) }
+        tvStatus.setOnClickListener { if (tvStatus.text.contains("ACCESSIBILITY")) startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         tvTimer = tv(13f, Color.WHITE, true)
         tvStart = tv(10f, Color.LTGRAY).apply { isSingleLine = true; ellipsize = TextUtils.TruncateAt.END }
         tvStats = tv(10f, Color.LTGRAY)

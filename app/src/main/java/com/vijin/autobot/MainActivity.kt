@@ -119,7 +119,7 @@ class MainActivity : Activity() {
         val logo = ImageView(this).apply { setImageResource(R.drawable.eagle_logo); scaleType = ImageView.ScaleType.FIT_CENTER }
         head.addView(logo, LinearLayout.LayoutParams(dp(64), dp(64)))
         val tcol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
-        tcol.addView(txt("AutoBot Pro", 24f, Color.WHITE, true)); tcol.addView(txt("V2.6.4 · Quotex & Pocket Option scanner", 11f, Color.GRAY))
+        tcol.addView(txt("AutoBot Pro", 24f, Color.WHITE, true)); tcol.addView(txt("V2.7 · Quotex & Pocket Option scanner", 11f, Color.GRAY))
         head.addView(tcol, LinearLayout.LayoutParams(0, -2, 1f))
         modeChip = txt("", 11f, accent, true).apply { setPadding(dp(10), dp(5), dp(10), dp(5)) }
         head.addView(modeChip); refreshChip()
@@ -130,7 +130,7 @@ class MainActivity : Activity() {
         setupRow(setup, "Display over other apps", Settings.canDrawOverlays(this), "Granted", "Required", "Enable") {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         }
-        setupRow(setup, "Auto-tap service", accessibilityOn(), "Enabled", "Needed only for auto-place", "Enable") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        setupRow(setup, "Auto-tap service", accessibilityOn(), "Enabled", (if (prefs.getBoolean("auto", false)) "REQUIRED - turn on again after each app update" else "Needed only for auto-place"), "Enable") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
 
         // results
         val res = box(root, "RESULTS")
@@ -182,6 +182,7 @@ class MainActivity : Activity() {
         stepper(st, "Stop after N losses in a row", "maxLoss", 3, 1, 10)
         stepper(st, "Max trades per session", "maxTrades", 20, 1, 100)
         stepper(st, "Candle timeframe, seconds (0 = same as trade time)", "tf", 0, 0, 300, 5)
+        stepper(st, "Trade time if not readable, seconds", "exp", 60, 5, 3600, 5)
 
         // trading mode
         val tm = box(root, "TRADING MODE")
