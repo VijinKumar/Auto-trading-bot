@@ -283,6 +283,14 @@ class OverlayService : Service() {
             else { preScore = sig.score; tvStatus.text = "${if (sig.call) "CALL" else "PUT"} ${sig.score} · CONFIRM AT CANDLE CLOSE" }
             return
         }
+        val frMs = tfOf(mk) * 1000L
+        val toClose = if (frMs > 0) frMs - (brokerNow() % frMs) else 15_000L
+        if (toClose > 15_000L) {
+            val wait = mmss(toClose - 15_000L)
+            tvStatus.text = "SCORE ${sig.score} · ANALYSIS IN $wait"; tvTimer.text = "ANALYSIS $wait"; return
+        }
+        tvTimer.text = ""
+        if (toClose < 1500L) { tvStatus.text = "NEXT CANDLE · WAITING"; return }
         if (good && now >= cooldown) {
             val blk = autoBlocker(sig)
             if (blk != null) tvStatus.text = blk else arm(sig, mk, now)
@@ -291,7 +299,8 @@ class OverlayService : Service() {
 
     // ---------- trade flow ----------
     private fun brokerNow() = System.currentTimeMillis() + brokerOffset
-    private fun expOf(ctx: MarketContext) = if (ctx.expiry > 0) ctx.expiry else prefs.getInt("exp", 60)
+    private fun expOf(ctx: MarketContext) = if (ctx.expiry > 0) ctx.expiry else prefs.getInt("tf", 0).let { if (it > 0) it else 15 }
+    private fun tfOf(ctx: MarketContext) = if (ctx.frame > 0) ctx.frame else prefs.getInt("tf", 0).let { if (it > 0) it else expOf(ctx) }
     private fun minScore() = prefs.getInt("minScore", 80).coerceIn(70, 100)
 
     private fun autoBlocker(sig: Signal): String? {
@@ -305,7 +314,7 @@ class OverlayService : Service() {
         }
     }
     private fun arm(sig: Signal, ctx: MarketContext, now: Long) {
-        val tfSec = if (ctx.frame > 0) ctx.frame else prefs.getInt("tf", 0).let { if (it > 0) it else expOf(ctx) }
+        val tfSec = tfOf(ctx)
         armedTf = tfSec
         val fr = tfSec * 1000L
         val wall = brokerNow()
