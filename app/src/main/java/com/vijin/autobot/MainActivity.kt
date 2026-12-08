@@ -119,7 +119,7 @@ class MainActivity : Activity() {
         val logo = ImageView(this).apply { setImageResource(R.drawable.eagle_logo); scaleType = ImageView.ScaleType.FIT_CENTER }
         head.addView(logo, LinearLayout.LayoutParams(dp(64), dp(64)))
         val tcol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
-        tcol.addView(txt("AutoBot Pro", 24f, Color.WHITE, true)); tcol.addView(txt("V2.9 · Quotex & Pocket Option scanner", 11f, Color.GRAY))
+        tcol.addView(txt("AutoBot Pro", 24f, Color.WHITE, true)); tcol.addView(txt("V3.0 · Quotex & Pocket Option scanner", 11f, Color.GRAY))
         head.addView(tcol, LinearLayout.LayoutParams(0, -2, 1f))
         modeChip = txt("", 11f, accent, true).apply { setPadding(dp(10), dp(5), dp(10), dp(5)) }
         head.addView(modeChip); refreshChip()
@@ -182,6 +182,13 @@ class MainActivity : Activity() {
         stepper(st, "Stop after N losses in a row", "maxLoss", 3, 1, 10)
         stepper(st, "Max trades per session", "maxTrades", 20, 1, 100)
         stepper(st, "Candle timeframe, seconds (0 = same as trade time)", "tf", 0, 0, 300, 5)
+
+        val ap = box(root, "AUTO PAIR (BETA)")
+        switchRow(ap, "Auto-select best pair", "Scans several pairs, then switches to the highest-scoring one", "autoPair", false)
+        stepper(ap, "Pairs to compare", "huntN", 5, 2, 12)
+        stepper(ap, "Minimum payout %", "minPayout", 80, 50, 95, 5)
+        switchRow(ap, "Include OTC pairs", "OTC markets (open 24/7)", "huntOtc", true)
+        switchRow(ap, "Include real pairs", "Real markets (weekdays only)", "huntReal", true)
 
         // trading mode
         val tm = box(root, "TRADING MODE")

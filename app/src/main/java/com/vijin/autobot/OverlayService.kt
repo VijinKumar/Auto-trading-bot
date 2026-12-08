@@ -260,8 +260,12 @@ class OverlayService : Service() {
         if (ctx != null && ctx == candidate) confirmations++ else { candidate = ctx; confirmations = if (ctx == null) 0 else 1 }
         market = if (confirmations >= 2) ctx else null
         showMarket()
+        if (hs != H.READ) updateSelPt(visible, bmp)
+        if (hs != H.NONE && scanning && !inTrade) { huntStep(visible, bmp, controlY, now); return }
         if (inTrade) { handleTrade(bmp, controlY, now, bal); return }
         if (!scanning) return
+        if (prefs.getBoolean("autoPair", false) && hs == H.NONE && !armed && selPt != null && AutoTapService.instance != null && now >= cooldown &&
+            (huntAfterTrade || lastHuntAt == 0L || now - lastHuntAt > 120_000L)) { startHunt(now); return }
         val mk = market
         val sig = if (mk != null) chart(bmp, controlY) else null
         if (sig == null || mk == null) {
@@ -295,6 +299,127 @@ class OverlayService : Service() {
             val blk = autoBlocker(sig)
             if (blk != null) tvStatus.text = blk else arm(sig, mk, now)
         } else tvStatus.text = if (good) "COOLDOWN…" else "SCORE ${sig.score} < ${minScore()} · NO SETUP YET"
+    }
+
+
+    // ---------- auto pair hunt (beta) ----------
+    private enum class H { NONE, OPEN, READ, LOAD, SCORE }
+    private data class Row(val name: String, val payout: Int, val pt: Point)
+    private var hs = H.NONE
+    private var hWait = 0L; private var hLoadAt = 0L; private var hTries = 0; private var hScrolls = 0; private var hIdx = 0
+    private var hCands = listOf<String>()
+    private var hTarget: String? = null
+    private var hPick = false
+    private val hRes = HashMap<String, Int>()
+    private val hSamples = ArrayList<Int>()
+    private var selPt: Point? = null
+    private var lastHuntAt = 0L
+    private var huntAfterTrade = false
+    private var panelWas = false
+
+    private fun say(s: String) { tvStatus.text = s; Toast.makeText(this, s, Toast.LENGTH_SHORT).show() }
+
+    private fun updateSelPt(visible: List<Text.Line>, bmp: Bitmap) {
+        val re = Regex("(?i)\\b[A-Z]{3}\\s*/\\s*[A-Z]{3}")
+        val r = visible.filter { (it.boundingBox?.top ?: 0) > bmp.height * .6 && re.containsMatchIn(it.text) }.mapNotNull { it.boundingBox }.minByOrNull { it.top }
+        if (r != null) selPt = Point(r.centerX(), r.centerY())
+    }
+
+    private fun parseRows(visible: List<Text.Line>): List<Row> {
+        val pairRe = Regex("""(?i)\b([A-Z]{3})\s*/\s*([A-Z]{3})(?![A-Za-z])(\s*\(\s*(?:[O0]|[.…]|$)|\s+O(?:TC?)?(?![A-Za-z0-9]))?""")
+        val payRe = Regex("""(\d{2,3})\s*%""")
+        val out = ArrayList<Row>()
+        for (ln in visible) {
+            val bb = ln.boundingBox ?: continue
+            val m = pairRe.find(ln.text) ?: continue
+            val name = m.groupValues[1].uppercase() + "/" + m.groupValues[2].uppercase() + (if (m.groupValues[3].isNotEmpty()) " OTC" else "")
+            var pay = payRe.find(ln.text)?.groupValues?.get(1)?.toIntOrNull()
+            if (pay == null) {
+                pay = visible.firstOrNull { o -> o !== ln && (o.boundingBox?.let { b2 -> abs(b2.centerY() - bb.centerY()) < bb.height() * 0.8 && b2.left > bb.right - 10 } == true) && payRe.containsMatchIn(o.text) }
+                    ?.let { payRe.find(it.text)?.groupValues?.get(1)?.toIntOrNull() }
+            }
+            out.add(Row(name, pay ?: 0, Point(bb.centerX(), bb.centerY())))
+        }
+        return out.distinctBy { it.name }
+    }
+
+    private fun startHunt(now: Long) {
+        hs = H.OPEN; hCands = emptyList(); hIdx = 0; hRes.clear(); hPick = false; hTarget = null; hWait = 0L
+        panelWas = panel?.visibility == View.VISIBLE
+        panel?.visibility = View.INVISIBLE
+        syncFx(); say("AUTO PAIR · scanning pairs…")
+    }
+
+    private fun endHunt(msg: String, now: Long) {
+        hs = H.NONE; hPick = false; lastHuntAt = now; huntAfterTrade = false
+        if (panelWas) panel?.visibility = View.VISIBLE
+        syncFx(); say(msg)
+    }
+
+    private fun nextOrPick(now: Long) { if (hIdx < hCands.size) { hs = H.OPEN; hWait = now + 300 } else pickBest(now) }
+
+    private fun pickBest(now: Long) {
+        val best = hRes.maxByOrNull { it.value }
+        if (best == null) { endHunt("No pair could be scored", now); return }
+        hTarget = best.key; hPick = true
+        if (market?.asset == best.key) endHunt("BEST PAIR · ${best.key} · score ${best.value}", now) else { hs = H.OPEN; hWait = now + 300 }
+    }
+
+    private fun huntStep(visible: List<Text.Line>, bmp: Bitmap, controlY: Int?, now: Long) {
+        if (now < hWait) return
+        val svc = AutoTapService.instance
+        if (svc == null) { endHunt("ENABLE ACCESSIBILITY (auto pair needs it)", now); return }
+        when (hs) {
+            H.OPEN -> {
+                val p = selPt
+                if (p == null) { endHunt("Pair selector not found", now); return }
+                svc.tap(p.x.toFloat(), p.y.toFloat()); hs = H.READ; hWait = now + 1100; hTries = 0; hScrolls = 0
+            }
+            H.READ -> {
+                val sp = selPt
+                val rows = parseRows(visible).filter { r -> sp == null || abs(sp.y - r.pt.y) > 70 }
+                if (rows.size < 2) {
+                    if (++hTries > 3) { svc.back(); endHunt("Pair list not found", now) } else hWait = now + 800
+                    return
+                }
+                if (hCands.isEmpty() && !hPick) {
+                    val minPay = prefs.getInt("minPayout", 80)
+                    val otcOk = prefs.getBoolean("huntOtc", true); val realOk = prefs.getBoolean("huntReal", true)
+                    hCands = rows.filter { (it.payout == 0 || it.payout >= minPay) && (if (it.name.endsWith("OTC")) otcOk else realOk) }
+                        .sortedByDescending { it.payout }.take(prefs.getInt("huntN", 5).coerceIn(2, 12)).map { it.name }
+                    if (hCands.isEmpty()) { svc.back(); endHunt("No pairs match the payout filter", now); return }
+                }
+                val target = if (hPick) hTarget else hCands.getOrNull(hIdx)
+                if (target == null) { svc.back(); pickBest(now); return }
+                hTarget = target
+                val row = rows.firstOrNull { it.name == target }
+                if (row == null) {
+                    if (hScrolls++ < 3) { svc.swipe(bmp.width / 2f, bmp.height * .72f, bmp.width / 2f, bmp.height * .38f); hWait = now + 900 }
+                    else { svc.back(); if (hPick) endHunt("Best pair not visible in list", now) else { hIdx++; nextOrPick(now) } }
+                    return
+                }
+                say("AUTO PAIR · " + (if (hPick) "selecting best" else "${hIdx + 1}/${hCands.size}") + " · $target")
+                svc.tap(row.pt.x.toFloat(), row.pt.y.toFloat()); hs = H.LOAD; hLoadAt = now; hWait = now + 1800
+            }
+            H.LOAD -> {
+                val mk = market
+                if (mk != null && mk.asset == hTarget) {
+                    if (hPick) endHunt("BEST PAIR · $hTarget · score ${hRes[hTarget] ?: 0}", now) else { hSamples.clear(); hs = H.SCORE }
+                } else if (now - hLoadAt > 7000) {
+                    if (hPick) endHunt("Could not switch pair", now) else { hIdx++; nextOrPick(now) }
+                }
+            }
+            H.SCORE -> {
+                val sg = chart(bmp, controlY)
+                if (sg != null) hSamples.add(sg.score)
+                if (hSamples.size >= 2 || now - hLoadAt > 10000) {
+                    val t = hTarget
+                    if (t != null && hSamples.isNotEmpty()) hRes[t] = hSamples.sum() / hSamples.size
+                    hIdx++; nextOrPick(now)
+                }
+            }
+            else -> {}
+        }
     }
 
     // ---------- trade flow ----------
@@ -391,7 +516,7 @@ class OverlayService : Service() {
 
     private fun settle(res: Int, delta: Double?, bal: Double?) {
         if (!inTrade) return
-        inTrade = false; cooldown = SystemClock.elapsedRealtime() + 6000
+        inTrade = false; huntAfterTrade = true; cooldown = SystemClock.elapsedRealtime() + 6000
         when (res) { 1 -> { wins++; lossRun = 0 }; -1 -> { losses++; lossRun++ }; 0 -> draws++; else -> unknown++ }
         val record = org.json.JSONObject().put("time", System.currentTimeMillis()).put("broker", tradeMarket?.broker).put("asset", tradeMarket?.asset)
             .put("frame", tradeMarket?.frame).put("expiry", tradeDuration).put("direction", if (tradeCall) "CALL" else "PUT")
@@ -436,7 +561,7 @@ class OverlayService : Service() {
 
     private fun syncFx() {
         val f = fx ?: return
-        val want = scanning && !inTrade && !armed && resultView == null && calib == null && prefs.getBoolean("scanFx", true)
+        val want = scanning && !inTrade && !armed && hs == H.NONE && resultView == null && calib == null && prefs.getBoolean("scanFx", true)
         if (want) {
             if (f.visibility != View.VISIBLE) {
                 val r = chartRegion
@@ -480,7 +605,7 @@ class OverlayService : Service() {
     }
 
     private fun stopScan() {
-        scanning = false; if (armed) disarm("")
+        scanning = false; hs = H.NONE; if (armed) disarm("")
         panel?.visibility = View.GONE; ring.score = 0; tint(0); setPill("SCAN", purple); setBubble(purple); syncFx()
     }
 
