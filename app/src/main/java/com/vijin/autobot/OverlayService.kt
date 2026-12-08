@@ -78,6 +78,11 @@ class OverlayService : Service() {
     private var buyPt: Point? = null; private var sellPt: Point? = null; private var demoShown = false
     private var tintMode = -1
     private var acct = ""
+    private var preScore = 0
+    private var confirming = false
+    private var lastControlY: Int? = null
+    private val offsets = ArrayDeque<Long>()
+    private var brokerOffset = 0L
     private var armedTf = 0
     private lateinit var tvTitle: TextView
 
@@ -143,10 +148,13 @@ class OverlayService : Service() {
             val nowEl = SystemClock.elapsedRealtime()
             if (armed) {
                 val left = entryAt - nowEl
-                tvTimer.text = "TRADE IN ${mmss(left)}"
+                tvTimer.text = if (left > 0) "CLOSE IN ${mmss(left)}" else "CONFIRMING…"
                 val fr = armedTf * 1000L
                 bar.progress = if (fr > 0) 1f - left.coerceIn(0, fr) / fr.toFloat() else 0f
-                if (left <= 0) fire(nowEl)
+                if (left <= 0 && !confirming) {
+                    confirming = true; tvStatus.text = "CANDLE CLOSED · CONFIRMING SCORE"
+                    h.postDelayed({ tryConfirm(0) }, 350)
+                }
             } else if (inTrade) {
                 val left = tradeEnd - nowEl
                 tvTimer.text = if (left > 0) "CLOSES IN ${mmss(left)}" else "SETTLING…"
@@ -206,18 +214,19 @@ class OverlayService : Service() {
         if (busy || resultView != null) return
         val bmp = capture()
         val capturedAt = SystemClock.elapsedRealtime()
+        val capturedWall = System.currentTimeMillis()
         if (bmp == null) {
             if (inTrade && capturedAt >= tradeEnd + 6000) settle(2, null, null)
             return
         }
         busy = true
         ocr.process(InputImage.fromBitmap(bmp, 0))
-            .addOnSuccessListener { rec -> onOcr(rec, bmp, capturedAt) }
+            .addOnSuccessListener { rec -> onOcr(rec, bmp, capturedAt, capturedWall) }
             .addOnFailureListener { candidate = null; confirmations = 0; market = null; tvStatus.text = "OCR unavailable"; if (inTrade && SystemClock.elapsedRealtime() >= tradeEnd + 6000) settle(2, null, null) }
             .addOnCompleteListener { bmp.recycle(); busy = false }
     }
 
-    private fun onOcr(rec: Text, bmp: Bitmap, capturedAt: Long) {
+    private fun onOcr(rec: Text, bmp: Bitmap, capturedAt: Long, capturedWall: Long) {
         if (proj == null || calib != null) return
         val rects = overlayRects()
         val visible = rec.textBlocks.flatMap { it.lines }.filter { ln -> val bb = ln.boundingBox; bb == null || rects.none { r -> Rect.intersects(r, bb) } }
@@ -234,8 +243,18 @@ class OverlayService : Service() {
         val bal = visible.filter { (it.boundingBox?.top ?: 9999) < bmp.height * .22 }
             .firstNotNullOfOrNull { numRe.find(it.text)?.value?.replace(",", "")?.replace(" ", "")?.toDoubleOrNull() }
         if (bal != null) balance = bal
+        Regex("""(\d{2}):(\d{2}):(\d{2})[^0-9]{0,40}?UTC\s*([+-])(\d{1,2})(?::(\d{2}))?""").find(lines.joinToString("\n"))?.let { m ->
+            val secs = m.groupValues[1].toInt() * 3600 + m.groupValues[2].toInt() * 60 + m.groupValues[3].toInt()
+            val offMin = (if (m.groupValues[4] == "-") -1 else 1) * (m.groupValues[5].toInt() * 60 + (m.groupValues[6].toIntOrNull() ?: 0))
+            val day = 86_400_000L
+            var utcMs = (capturedWall / day) * day + (secs - offMin * 60) * 1000L
+            utcMs += Math.round((capturedWall - utcMs).toDouble() / day) * day
+            val off = utcMs + 500 - capturedWall
+            if (abs(off) < 60_000) { offsets.addLast(off); if (offsets.size > 9) offsets.removeFirst(); brokerOffset = offsets.sorted()[offsets.size / 2] }
+        }
         val ctx = MarketReader.parse(lines)
         val controlY = visible.filter { Regex("(?i)timer|investment|pending trade|payout").containsMatchIn(it.text) }.mapNotNull { it.boundingBox?.top }.filter { it > bmp.height * .45 }.minOrNull()
+        if (controlY != null) lastControlY = controlY
         val now = SystemClock.elapsedRealtime()
         if (now - capturedAt > 2500) { candidate = null; confirmations = 0; return }
         if (ctx != null && ctx == candidate) confirmations++ else { candidate = ctx; confirmations = if (ctx == null) 0 else 1 }
@@ -247,7 +266,7 @@ class OverlayService : Service() {
         val sig = if (mk != null) chart(bmp, controlY) else null
         if (sig == null || mk == null) {
             ring.score = 0; setPill("WAIT", Color.LTGRAY)
-            if (armed) disarm("Market lost - rescanning")
+            if (armed && !confirming) disarm("Market lost - rescanning")
             tvStatus.text = if (mk == null) "Reading pair / timer…" else "Searching candle area…"
             return
         }
@@ -258,7 +277,12 @@ class OverlayService : Service() {
         setPill(if (sig.call) "▲ CALL" else "▼ PUT", col); tint(if (sig.call) 1 else 2); setBubble(col)
         if (lossRun >= prefs.getInt("maxLoss", 3).coerceAtLeast(1)) { if (armed) disarm(""); tvStatus.text = "STOPPED: loss limit"; return }
         val good = sig.score >= minScore()
-        if (armed) { if (!good || sig.call != armedCall) disarm("Setup lost - rescanning"); return }
+        if (armed) {
+            if (confirming) return
+            if (!good || sig.call != armedCall) disarm("Setup lost - rescanning")
+            else { preScore = sig.score; tvStatus.text = "${if (sig.call) "CALL" else "PUT"} ${sig.score} · CONFIRM AT CANDLE CLOSE" }
+            return
+        }
         if (good && now >= cooldown) {
             val blk = autoBlocker(sig)
             if (blk != null) tvStatus.text = blk else arm(sig, mk, now)
@@ -266,6 +290,7 @@ class OverlayService : Service() {
     }
 
     // ---------- trade flow ----------
+    private fun brokerNow() = System.currentTimeMillis() + brokerOffset
     private fun expOf(ctx: MarketContext) = if (ctx.expiry > 0) ctx.expiry else prefs.getInt("exp", 60)
     private fun minScore() = prefs.getInt("minScore", 80).coerceIn(70, 100)
 
@@ -283,24 +308,37 @@ class OverlayService : Service() {
         val tfSec = if (ctx.frame > 0) ctx.frame else prefs.getInt("tf", 0).let { if (it > 0) it else expOf(ctx) }
         armedTf = tfSec
         val fr = tfSec * 1000L
-        val wall = System.currentTimeMillis()
+        val wall = brokerNow()
         var b = if (fr > 0) (wall / fr + 1) * fr else wall + 1500
         if (fr > 0 && b - wall < 1500) b += fr
         entryWall = b; entryAt = SystemClock.elapsedRealtime() + (b - wall)
-        armed = true; armedCall = sig.call; armedCtx = ctx
-        tvStatus.text = if (sig.call) "CALL SETUP · WAITING NEW CANDLE" else "PUT SETUP · WAITING NEW CANDLE"
-        tvStart.text = "START ${clock(entryWall)}"
+        armed = true; confirming = false; preScore = sig.score; armedCall = sig.call; armedCtx = ctx
+        tvStatus.text = "${if (sig.call) "CALL" else "PUT"} ${sig.score} · CONFIRM AT CANDLE CLOSE"
+        tvStart.text = "NEXT CANDLE ${clock(entryWall)}"
         syncFx()
     }
 
     private fun disarm(msg: String) {
-        armed = false; tvStatus.text = msg; tvTimer.text = ""; tvStart.text = ""; bar.progress = 0f; syncFx()
+        armed = false; confirming = false; tvStatus.text = msg; tvTimer.text = ""; tvStart.text = ""; bar.progress = 0f; syncFx()
     }
 
-    private fun fire(nowEl: Long) {
-        armed = false
-        val sg = lastSig; val cx = armedCtx
-        if (sg == null || cx == null || nowEl - lastSigAt > 3500 || sg.score < minScore() || sg.call != armedCall) { disarm("Setup lost - rescanning"); return }
+    private fun tryConfirm(attempt: Int) {
+        if (!armed) return
+        val bmp = capture()
+        if (bmp == null) {
+            if (attempt < 12) h.postDelayed({ tryConfirm(attempt + 1) }, 120) else disarm("No fresh screen - skipped")
+            return
+        }
+        val sg = try { chart(bmp, lastControlY) } finally { bmp.recycle() }
+        val cx = armedCtx; val nowEl = SystemClock.elapsedRealtime()
+        armed = false; confirming = false
+        if (sg == null || cx == null) { disarm("Confirmation failed - rescanning"); return }
+        lastSig = sg; lastSigAt = nowEl
+        when {
+            sg.call != armedCall -> { cooldown = nowEl + 2000; disarm("NOT CONFIRMED · direction changed"); return }
+            sg.score < preScore || sg.score < minScore() -> { cooldown = nowEl + 2000; disarm("NOT CONFIRMED · score ${sg.score} < $preScore"); return }
+        }
+        tvStatus.text = "CONFIRMED ${sg.score} · PLACING"
         if (!enter(sg, cx, nowEl)) disarm(tvStatus.text.toString())
     }
 
