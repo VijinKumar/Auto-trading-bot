@@ -3,6 +3,7 @@ package com.vijin.autobot
 import android.animation.ValueAnimator
 import android.app.*
 import android.content.*
+import android.content.res.ColorStateList
 import android.content.pm.ServiceInfo
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
@@ -79,6 +80,26 @@ class OverlayService : Service() {
     private var tintMode = -1
     private var acct = ""
     private var lastMarketAt = 0L
+    private lateinit var hero: LinearLayout
+    private lateinit var statsBox: LinearLayout
+    private lateinit var statsFull: LinearLayout
+    private lateinit var tvMini: TextView
+    private lateinit var tvProfit: TextView
+    private lateinit var tvStatsPair: TextView
+    private lateinit var tvSince: TextView
+    private lateinit var tvTrades: TextView
+    private lateinit var tvWins: TextView
+    private lateinit var tvLosses: TextView
+    private lateinit var tvRate: TextView
+    private lateinit var tvDots: TextView
+    private lateinit var rateBar: BarView
+    private lateinit var tvStop: TextView
+    private var pillAnim = false
+    private var profit = 0.0
+    private var curSym = ""
+    private var lastPrice = ""
+    private var stopAfterTrade = false
+    private var statTick = 0
     private var brokerOffMin = Int.MIN_VALUE
     private val frameVotes = ArrayDeque<Int>()
     private var frameAuto = 0
@@ -114,6 +135,9 @@ class OverlayService : Service() {
         wins = prefs.getInt("paperWins", 0); losses = prefs.getInt("paperLosses", 0)
         draws = prefs.getInt("paperDraws", 0); unknown = prefs.getInt("paperUnknown", 0)
         lossRun = prefs.getInt("paperLossRun", 0)
+        profit = prefs.getString("paperProfit", "0")?.toDoubleOrNull() ?: 0.0
+        curSym = prefs.getString("cur", "") ?: ""
+        if (prefs.getLong("statsSince", 0L) == 0L) prefs.edit().putLong("statsSince", System.currentTimeMillis()).apply()
         if (prefs.getBoolean("paperPending", false)) {
             unknown++; prefs.edit().putBoolean("paperPending", false).putInt("paperUnknown", unknown).apply()
         }
@@ -150,6 +174,8 @@ class OverlayService : Service() {
     private val fast = object : Runnable {
         override fun run() {
             val nowEl = SystemClock.elapsedRealtime()
+            if (pillAnim) { val k = ((nowEl / 350) % 4).toInt(); tvSig.text = "ANALYZING" + ".".repeat(k) + "\u2007".repeat(3 - k) }
+            if (++statTick % 50 == 0) refreshStatsCard()
             if (armed) {
                 val left = entryAt - nowEl
                 tvTimer.text = if (left > 0) "CLOSE IN ${mmss(left)}" else "CONFIRMING…"
@@ -247,6 +273,16 @@ class OverlayService : Service() {
         val bal = visible.filter { (it.boundingBox?.top ?: 9999) < bmp.height * .22 }
             .firstNotNullOfOrNull { numRe.find(it.text)?.value?.replace(",", "")?.replace(" ", "")?.toDoubleOrNull() }
         if (bal != null) balance = bal
+        visible.firstOrNull { (it.boundingBox?.top ?: 9999) < bmp.height * .22 && numRe.containsMatchIn(it.text) }?.text
+            ?.let { t -> Regex("[\u20B9\$\u20AC\u00A3]").find(t)?.value }
+            ?.let { if (it != curSym) { curSym = it; prefs.edit().putString("cur", it).apply() } }
+        val priceRe = Regex("""^\d{1,6}[.,]\d{3,5}$""")
+        visible.filter { ln -> val bb = ln.boundingBox; bb != null && bb.left > bmp.width * .8 && priceRe.matches(ln.text.trim()) }
+            .firstOrNull { ln ->
+                val bb = ln.boundingBox!!
+                val px = bmp.getPixel((bb.left - 8).coerceIn(0, bmp.width - 1), bb.centerY().coerceIn(0, bmp.height - 1))
+                Color.blue(px) > 190 && Color.red(px) < 90 && Color.green(px) in 90..200
+            }?.let { lastPrice = it.text.trim() }
         Regex("""(\d{2}):(\d{2}):(\d{2})[^0-9]{0,40}?UTC\s*([+-])(\d{1,2})(?::(\d{2}))?""").find(lines.joinToString("\n"))?.let { m ->
             val secs = m.groupValues[1].toInt() * 3600 + m.groupValues[2].toInt() * 60 + m.groupValues[3].toInt()
             val offMin = (if (m.groupValues[4] == "-") -1 else 1) * (m.groupValues[5].toInt() * 60 + (m.groupValues[6].toIntOrNull() ?: 0))
@@ -593,6 +629,7 @@ class OverlayService : Service() {
         if (!inTrade) return
         inTrade = false; huntAfterTrade = true; cooldown = SystemClock.elapsedRealtime() + 6000
         when (res) { 1 -> { wins++; lossRun = 0 }; -1 -> { losses++; lossRun++ }; 0 -> draws++; else -> unknown++ }
+        if (delta != null) { profit += delta; prefs.edit().putString("paperProfit", profit.toString()).apply() }
         val record = org.json.JSONObject().put("time", System.currentTimeMillis()).put("broker", tradeMarket?.broker).put("asset", tradeMarket?.asset)
             .put("frame", tradeMarket?.frame).put("expiry", tradeDuration).put("direction", if (tradeCall) "CALL" else "PUT")
             .put("live", live).put("delta", delta ?: org.json.JSONObject.NULL)
@@ -604,6 +641,7 @@ class OverlayService : Service() {
         refreshStats(); tvTimer.text = ""; tvStart.text = ""; bar.progress = 0f
         tvStatus.text = "SCANNING…"
         showResult(res, delta, bal)
+        if (stopAfterTrade || !prefs.getBoolean("series", true)) { stopAfterTrade = false; h.postDelayed({ if (!inTrade) stopScan() }, 6500) }
         syncFx()
     }
 
@@ -620,7 +658,8 @@ class OverlayService : Service() {
             val trade = if (mm.expiry > 0) durShort(mm.expiry) else if (MarketReader.closeSec >= 0) "→" + "%02d:%02d".format(MarketReader.closeSec / 3600, MarketReader.closeSec % 3600 / 60) else "—"
             (if (tfv > 0) frameLabel(tfv) else "M?") + " · " + trade + (if (otc) " · OTC" else "")
         } ?: ""
-        if (!armed && !inTrade) tvStart.text = if (MarketReader.debug.isEmpty()) "" else "OCR: " + MarketReader.debug
+        if (!armed && !inTrade) tvStart.text = if (m != null && lastPrice.isNotEmpty()) "● ${m.asset} · $lastPrice" else if (MarketReader.debug.isEmpty()) "" else "OCR: " + MarketReader.debug
+        if (::tvStatsPair.isInitialized) tvStatsPair.text = m?.asset ?: "—"
     }
 
     private fun tint(m: Int) {
@@ -629,10 +668,19 @@ class OverlayService : Service() {
         val end = Color.parseColor("#EE1B1245")
         val start = when (m) { 1 -> Color.parseColor("#EE0E5A3E"); 2 -> Color.parseColor("#EEA81E52"); else -> Color.parseColor("#EE3A1F8F") }
         root.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(start, end)).apply { cornerRadius = dp(20).toFloat(); setStroke(dp(1), Color.parseColor("#88FFFFFF")) }
+        applyHero(m)
+    }
+
+    private fun applyHero(m: Int) {
+        if (!::hero.isInitialized) return
+        val (a, b, s) = when (m) { 1 -> Triple("#0E5A3E", "#0B2A33", "#3DDC84"); 2 -> Triple("#7A1E4A", "#1B1245", "#FF4D6D"); else -> Triple("#0E3B3F", "#0B2A33", "#5CE1E6") }
+        hero.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.parseColor(a), Color.parseColor(b))).apply { cornerRadius = dp(16).toFloat(); setStroke(dp(2), Color.parseColor(s)) }
     }
 
     private fun setPill(t: String, c: Int) {
-        tvSig.text = t; tvSig.setTextColor(c)
+        pillAnim = (t == "SCAN" || t == "WAIT")
+        tvSig.text = if (pillAnim) "ANALYZING" else t
+        tvSig.setTextColor(c)
         tvSig.background = GradientDrawable().apply { cornerRadius = dp(22).toFloat(); setColor(Color.parseColor("#22FFFFFF")); setStroke(dp(2), c) }
     }
 
@@ -671,6 +719,12 @@ class OverlayService : Service() {
         runCatching { wm.updateViewLayout(root, panelLp) }
     }
 
+    private fun sinceText(): String {
+        val s = prefs.getLong("statsSince", 0L); if (s == 0L) return ""
+        val mins = ((System.currentTimeMillis() - s) / 60000).toInt()
+        return "since " + SimpleDateFormat("HH:mm", Locale.US).format(Date(s)) + " · " + (if (mins >= 60) "${mins / 60}h " else "") + "${mins % 60}m"
+    }
+
     private fun refreshStats() {
         val sb = SpannableStringBuilder()
         val hist = runCatching { org.json.JSONArray(prefs.getString("paperHistory", "[]") ?: "[]") }.getOrElse { org.json.JSONArray() }
@@ -681,6 +735,79 @@ class OverlayService : Service() {
         val tot = wins + losses
         sb.append(" $wins W · $losses L" + (if (tot > 0) " · ${wins * 100 / tot}%" else ""))
         tvStats.text = sb
+        refreshStatsCard()
+    }
+
+    private fun refreshStatsCard() {
+        if (!::statsBox.isInitialized) return
+        val tot = wins + losses
+        val rate = if (tot > 0) wins * 100 / tot else 0
+        val pc = if (profit >= 0) green else red
+        val ptxt = (if (profit >= 0) "+" else "-") + curSym + "%,.2f".format(abs(profit))
+        val open = prefs.getBoolean("statsOpen", false)
+        tvProfit.text = ptxt; tvProfit.setTextColor(pc)
+        tvMini.text = "$ptxt · $rate% · ${wins}W ${losses}L  " + (if (open) "▴" else "▾"); tvMini.setTextColor(pc)
+        tvTrades.text = "${wins + losses + draws}"; tvWins.text = "$wins"; tvLosses.text = "$losses"
+        tvRate.text = "$rate%"; rateBar.progress = rate / 100f
+        tvSince.text = sinceText()
+        val hist = runCatching { org.json.JSONArray(prefs.getString("paperHistory", "[]") ?: "[]") }.getOrElse { org.json.JSONArray() }
+        val sb = SpannableStringBuilder()
+        for (i in maxOf(0, hist.length() - 12) until hist.length()) {
+            val c = when (hist.getJSONObject(i).optString("result")) { "WIN" -> green; "LOSS" -> red; else -> Color.LTGRAY }
+            val st = sb.length; sb.append("● "); sb.setSpan(ForegroundColorSpan(c), st, st + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        tvDots.text = sb
+        statsFull.visibility = if (open) View.VISIBLE else View.GONE
+    }
+
+    private fun resetStats() {
+        if (inTrade) return
+        wins = 0; losses = 0; draws = 0; unknown = 0; lossRun = 0; profit = 0.0
+        prefs.edit().remove("paperHistory").putInt("paperWins", 0).putInt("paperLosses", 0).putInt("paperDraws", 0).putInt("paperUnknown", 0)
+            .putInt("paperLossRun", 0).putString("paperProfit", "0").putLong("statsSince", System.currentTimeMillis()).apply()
+        refreshStats()
+    }
+
+    private fun buildStatsCard(): LinearLayout {
+        fun t(s: String, sz: Float, col: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply { text = s; textSize = sz; setTextColor(col); if (bold) typeface = Typeface.DEFAULT_BOLD }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = shape("#33000000", 14, "#33FFFFFF"); setPadding(dp(10), dp(6), dp(10), dp(8)) }
+        tvMini = t("", 12f, green, true)
+        tvMini.setOnClickListener { prefs.edit().putBoolean("statsOpen", !prefs.getBoolean("statsOpen", false)).apply(); refreshStatsCard() }
+        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        top.addView(t("STATS", 10f, Color.parseColor("#E0A8FF"), true).apply { setPadding(0, 0, dp(8), 0) })
+        top.addView(tvMini, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(t("↺", 16f, Color.WHITE, true).apply { setPadding(dp(8), 0, dp(4), 0); setOnClickListener { resetStats() } })
+        box.addView(top)
+        statsFull = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        tvProfit = t("+0.00", 26f, green, true)
+        tvStatsPair = t("—", 12f, Color.WHITE, true).apply { setPadding(dp(10), dp(3), dp(10), dp(3)); background = shape("#33FFFFFF", 12, "#55FFFFFF") }
+        tvSince = t("", 10f, Color.LTGRAY)
+        tvTrades = t("0", 18f, Color.WHITE, true); tvWins = t("0", 18f, green, true); tvLosses = t("0", 18f, red, true)
+        fun tile(v: TextView, l: String) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(4), dp(6), dp(4), dp(6)); background = shape("#26FFFFFF", 10)
+            addView(v); addView(t(l, 8f, Color.LTGRAY, true))
+        }
+        val tiles = LinearLayout(this)
+        tiles.addView(tile(tvTrades, "TRADES"), LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(4) })
+        tiles.addView(tile(tvWins, "WINS"), LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(4) })
+        tiles.addView(tile(tvLosses, "LOSSES"), LinearLayout.LayoutParams(0, -2, 1f))
+        tvRate = t("0%", 12f, green, true)
+        val rr = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        rr.addView(t("WIN RATE", 9f, Color.LTGRAY, true), LinearLayout.LayoutParams(0, -2, 1f)); rr.addView(tvRate)
+        rateBar = BarView(this).apply { color = green; trackColor = Color.parseColor("#66FF4D6D") }
+        tvDots = t("", 14f)
+        statsFull.addView(t("PROFIT", 9f, Color.LTGRAY, true).apply { setPadding(0, dp(6), 0, 0) })
+        statsFull.addView(tvProfit)
+        val chipRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        chipRow.addView(tvStatsPair); chipRow.addView(tvSince.apply { setPadding(dp(8), 0, 0, 0) })
+        statsFull.addView(chipRow, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) })
+        statsFull.addView(tiles, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        statsFull.addView(rr, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        statsFull.addView(rateBar, LinearLayout.LayoutParams(-1, dp(6)).apply { topMargin = dp(3) })
+        statsFull.addView(tvDots, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+        box.addView(statsFull)
+        statsBox = box
+        return box
     }
 
     private fun stopScan() {
@@ -757,7 +884,7 @@ class OverlayService : Service() {
         col.addView(pairRow, LinearLayout.LayoutParams(-1, -2)); col.addView(badgeRow, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(3) })
         col.addView(tvSig, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        row.addView(ring, LinearLayout.LayoutParams(dp(92), dp(92))); row.addView(col, LinearLayout.LayoutParams(dp(180), -2))
+        row.addView(ring, LinearLayout.LayoutParams(dp(84), dp(84))); row.addView(col, LinearLayout.LayoutParams(dp(166), -2))
         bar = BarView(this)
         tvStatus = tv(10f, Color.LTGRAY, true).apply { text = "Tap bubble to scan"; setPadding(0, dp(5), 0, dp(5)) }
         tvStatus.setOnClickListener { if (tvStatus.text.contains("ACCESSIBILITY")) startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -767,10 +894,27 @@ class OverlayService : Service() {
         val r3 = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         r3.addView(tvStatus, LinearLayout.LayoutParams(0, -2, 1f)); r3.addView(tvTimer)
         val r4 = LinearLayout(this)
-        r4.addView(tvStart, LinearLayout.LayoutParams(0, -2, 1f)); r4.addView(tvStats)
-        root.addView(head); root.addView(row)
+        r4.addView(tvStart, LinearLayout.LayoutParams(0, -2, 1f))
+        statsBox = buildStatsCard()
+        hero = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(8)) }
+        hero.addView(row); applyHero(0)
+        root.addView(head)
+        root.addView(statsBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        root.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         root.addView(bar, LinearLayout.LayoutParams(-1, dp(5)).apply { topMargin = dp(8); bottomMargin = dp(4) })
         root.addView(r3); root.addView(r4)
+        val cb = CheckBox(this).apply {
+            text = "Series · press STOP to stop"; textSize = 11f; setTextColor(Color.LTGRAY); isChecked = prefs.getBoolean("series", true)
+            buttonTintList = ColorStateList.valueOf(purple)
+            setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("series", on).apply() }
+        }
+        root.addView(cb, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+        tvStop = tv(14f, Color.WHITE, true).apply {
+            text = "■  STOP"; gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(10)); background = shape("#66FFFFFF", 12, "#88FFFFFF")
+            setOnClickListener { if (inTrade) { stopAfterTrade = true; tvStatus.text = "STOP after this trade" } else stopScan() }
+        }
+        root.addView(tvStop, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        root.addView(tv(9f, Color.parseColor("#FFC857"), true).apply { text = "⚠ Informational signal · not financial advice · trade at your own risk"; gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0) })
         root.visibility = View.GONE
         refreshStats()
         panel = root

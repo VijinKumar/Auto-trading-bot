@@ -119,7 +119,7 @@ class MainActivity : Activity() {
         val logo = ImageView(this).apply { setImageResource(R.drawable.eagle_logo); scaleType = ImageView.ScaleType.FIT_CENTER }
         head.addView(logo, LinearLayout.LayoutParams(dp(64), dp(64)))
         val tcol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
-        tcol.addView(txt("AutoBot Pro", 24f, Color.WHITE, true)); tcol.addView(txt("V3.3 · Quotex & Pocket Option scanner", 11f, Color.GRAY))
+        tcol.addView(txt("AutoBot Pro", 24f, Color.WHITE, true)); tcol.addView(txt("V3.4 · Quotex & Pocket Option scanner", 11f, Color.GRAY))
         head.addView(tcol, LinearLayout.LayoutParams(0, -2, 1f))
         modeChip = txt("", 11f, accent, true).apply { setPadding(dp(10), dp(5), dp(10), dp(5)) }
         head.addView(modeChip); refreshChip()
@@ -136,6 +136,8 @@ class MainActivity : Activity() {
         val res = box(root, "RESULTS")
         val w = prefs.getInt("paperWins", 0); val l = prefs.getInt("paperLosses", 0); val d = prefs.getInt("paperDraws", 0)
         val rate = if (w + l > 0) w * 100 / (w + l) else 0
+        val pr = prefs.getString("paperProfit", "0")?.toDoubleOrNull() ?: 0.0
+        res.addView(txt("PROFIT  " + (if (pr >= 0) "+" else "-") + (prefs.getString("cur", "") ?: "") + String.format(Locale.US, "%,.2f", Math.abs(pr)), 20f, if (pr >= 0) green else red, true).apply { setPadding(0, dp(6), 0, 0) })
         val stats = LinearLayout(this).apply { setPadding(0, dp(8), 0, dp(4)) }
         fun stat(n: String, label: String, c: Int) = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
@@ -160,7 +162,7 @@ class MainActivity : Activity() {
             res.addView(row)
         }
         if (hist.length() > 0) res.addView(pill("Reset results", Color.LTGRAY) {
-            prefs.edit().remove("paperWins").remove("paperLosses").remove("paperDraws").remove("paperUnknown").remove("paperLossRun").remove("paperHistory").apply(); build()
+            prefs.edit().remove("paperWins").remove("paperLosses").remove("paperDraws").remove("paperUnknown").remove("paperLossRun").remove("paperHistory").remove("paperProfit").putLong("statsSince", System.currentTimeMillis()).apply(); build()
         }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
 
         // strategy

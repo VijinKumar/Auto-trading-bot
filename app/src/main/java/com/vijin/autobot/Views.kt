@@ -34,10 +34,12 @@ class BarView(c: Context) : View(c) {
         set(v) { field = v.coerceIn(0f, 1f); invalidate() }
     var color = Color.parseColor("#FF4D6D")
         set(v) { field = v; invalidate() }
+    var trackColor = Color.parseColor("#33FFFFFF")
+        set(v) { field = v; invalidate() }
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     override fun onDraw(cv: Canvas) {
         val r = height / 2f
-        p.color = Color.parseColor("#33FFFFFF")
+        p.color = trackColor
         cv.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, p)
         p.color = color
         cv.drawRoundRect(0f, 0f, width * progress, height.toFloat(), r, r, p)
