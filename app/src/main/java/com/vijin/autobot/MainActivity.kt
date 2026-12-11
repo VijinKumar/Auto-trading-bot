@@ -119,7 +119,7 @@ class MainActivity : Activity() {
         val logo = ImageView(this).apply { setImageResource(R.drawable.eagle_logo); scaleType = ImageView.ScaleType.FIT_CENTER }
         head.addView(logo, LinearLayout.LayoutParams(dp(64), dp(64)))
         val tcol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
-        tcol.addView(txt("AutoBot Pro", 24f, Color.WHITE, true)); tcol.addView(txt("V3.2 · Quotex & Pocket Option scanner", 11f, Color.GRAY))
+        tcol.addView(txt("AutoBot Pro", 24f, Color.WHITE, true)); tcol.addView(txt("V3.3 · Quotex & Pocket Option scanner", 11f, Color.GRAY))
         head.addView(tcol, LinearLayout.LayoutParams(0, -2, 1f))
         modeChip = txt("", 11f, accent, true).apply { setPadding(dp(10), dp(5), dp(10), dp(5)) }
         head.addView(modeChip); refreshChip()
@@ -192,6 +192,7 @@ class MainActivity : Activity() {
 
         // trading mode
         val tm = box(root, "TRADING MODE")
+        switchRow(tm, "Match trade time to candle", "Auto-trade only when the broker trade time equals the chart candle (M1 candle = 1 min trade)", "matchTf", true)
         switchRow(tm, "Auto-place BUY / SELL", "Taps the button when a new candle starts and the score is high enough", "auto", false)
         switchRow(tm, "Allow REAL account", "Off = trades only while a Demo account is on screen", "allowReal", false, warn = true)
         switchRow(tm, "Neon scan animation", "Visual effect while scanning (blinks briefly during screen reads)", "scanFx", true)

@@ -134,7 +134,7 @@ class OverlayService : Service() {
         reader = ImageReader.newInstance(scrW, scrH, PixelFormat.RGBA_8888, 2)
         vd = proj!!.createVirtualDisplay("cap", scrW, scrH, dm.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, null)
-        buildFx(); buildPanel(); buildBubble()
+        buildFx(); buildPanel(); buildBubble(); buildHint()
         h.postDelayed(tick, 1000); h.post(fast)
         return START_NOT_STICKY
     }
@@ -189,7 +189,7 @@ class OverlayService : Service() {
         } finally { img.close() }
     }
 
-    private fun overlayRects(): List<Rect> = listOf(panel, bubble).mapNotNull { v ->
+    private fun overlayRects(): List<Rect> = listOf(panel, bubble, hint).mapNotNull { v ->
         if (v == null || v.visibility != View.VISIBLE) null else {
             val l = IntArray(2); v.getLocationOnScreen(l); Rect(l[0], l[1], l[0] + v.width, l[1] + v.height)
         }
@@ -325,11 +325,23 @@ class OverlayService : Service() {
     private var huntAfterTrade = false
     private var panelWas = false
 
-    private fun say(s: String) { tvStatus.text = s; Toast.makeText(this, s, Toast.LENGTH_SHORT).show() }
+    private var hint: TextView? = null
+    private fun say(s: String) { tvStatus.text = s; hint?.let { it.text = s; it.visibility = View.VISIBLE } }
+    private fun buildHint() {
+        val t = TextView(this).apply {
+            textSize = 11f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(10), dp(3), dp(10), dp(3)); background = shape("#E6101A3A", 12, "#66B388FF"); visibility = View.GONE
+        }
+        hint = t
+        wm.addView(t, WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = dp(4) })
+    }
 
     private fun updateSelPt(visible: List<Text.Line>, bmp: Bitmap) {
         val re = Regex("(?i)\\b[A-Z]{3}\\s*/\\s*[A-Z]{3}")
-        val r = visible.filter { (it.boundingBox?.top ?: 0) > bmp.height * .6 && re.containsMatchIn(it.text) }.mapNotNull { it.boundingBox }.minByOrNull { it.top }
+        val r = visible.filter { (it.boundingBox?.top ?: 0) > bmp.height * .6 && (it.boundingBox?.top ?: 0) < bmp.height * .85 && re.containsMatchIn(it.text) }.mapNotNull { it.boundingBox }.minByOrNull { it.top }
         if (r != null) selPt = Point(r.centerX(), r.centerY())
     }
 
@@ -362,6 +374,7 @@ class OverlayService : Service() {
         hs = H.NONE; hPick = false; lastHuntAt = now; huntAfterTrade = false
         if (panelWas) panel?.visibility = View.VISIBLE
         syncFx(); say(msg)
+        h.postDelayed({ hint?.visibility = View.GONE }, 2500)
     }
 
     private fun nextOrPick(now: Long) { if (hIdx < hCands.size) { hs = H.OPEN; hWait = now + 300 } else pickBest(now) }
@@ -380,14 +393,14 @@ class OverlayService : Service() {
         when (hs) {
             H.OPEN -> {
                 val p = selPt
-                if (p == null) { endHunt("Pair selector not found", now); return }
+                if (p == null || p.y < bmp.height * .5 || p.y > bmp.height * .86) { endHunt("Pair selector not found", now); return }
                 svc.tap(p.x.toFloat(), p.y.toFloat()); hs = H.READ; hWait = now + 1100; hTries = 0; hScrolls = 0
             }
             H.READ -> {
                 val sp = selPt
-                val rows = parseRows(visible).filter { r -> sp == null || abs(sp.y - r.pt.y) > 70 }
+                val rows = parseRows(visible).filter { r -> r.pt.y > bmp.height * .12 && r.pt.y < bmp.height * .86 && (sp == null || abs(sp.y - r.pt.y) > 70) }
                 if (rows.size < 2) {
-                    if (++hTries > 3) { svc.back(); endHunt("Pair list not found", now) } else hWait = now + 800
+                    if (++hTries > 3) endHunt("Pair list not found", now) else hWait = now + 800
                     return
                 }
                 if (hCands.isEmpty() && !hPick) {
@@ -442,6 +455,14 @@ class OverlayService : Service() {
     private fun autoTf() = prefs.getInt("tf", 0).let { if (it > 0) it else if (frameAuto > 0) frameAuto else 0 }
     private fun expOf(ctx: MarketContext) = if (ctx.expiry > 0) ctx.expiry else (remainingToClose() ?: autoTf().let { if (it > 0) it else 15 })
     private fun tfOf(ctx: MarketContext) = if (ctx.frame > 0) ctx.frame else autoTf().let { if (it > 0) it else if (ctx.expiry > 0) ctx.expiry else 60 }
+    private fun frameKnown(mk: MarketContext) = if (mk.frame > 0) mk.frame else autoTf()
+    private fun tradeTimeMismatch(mk: MarketContext, atEntry: Boolean): String? {
+        val tf = frameKnown(mk)
+        if (tf <= 0 || !prefs.getBoolean("matchTf", true)) return null
+        val act = if (mk.expiry > 0) mk.expiry else if (atEntry) remainingToClose() else null
+        if (act == null) return null
+        return if (abs(act - tf) > maxOf(4, tf / 10)) "TRADE TIME ${durShort(act)} ≠ CANDLE ${durShort(tf)} · SET ${durShort(tf)}" else null
+    }
     private fun frameLabel(s: Int) = if (s < 60) "S$s" else if (s < 3600) "M${s / 60}" else "H${s / 3600}"
 
     private fun axisPxPerMin(visible: List<Text.Line>, rect: Rect): Double? {
@@ -481,6 +502,7 @@ class OverlayService : Service() {
 
     private fun autoBlocker(sig: Signal): String? {
         if (!prefs.getBoolean("auto", false)) return null
+        market?.let { tradeTimeMismatch(it, false) }?.let { return it }
         return when {
             AutoTapService.instance == null -> "ENABLE ACCESSIBILITY - TAP HERE"
             !demoShown && !prefs.getBoolean("allowReal", false) -> "SWITCH TO DEMO ACCOUNT (or allow REAL)"
@@ -533,6 +555,8 @@ class OverlayService : Service() {
         if (live) {
             val msg = autoBlocker(sig)
             if (msg != null) { tvStatus.text = msg; return false }
+            val tm = tradeTimeMismatch(ctx, true)
+            if (tm != null) { tvStatus.text = tm; return false }
             val pt = if (sig.call) buyPt else sellPt
             AutoTapService.instance!!.tap(pt!!.x.toFloat(), pt.y.toFloat()); placed++
         }
@@ -819,7 +843,7 @@ class OverlayService : Service() {
         h.removeCallbacksAndMessages(null)
         if (inTrade) { prefs.edit().putBoolean("paperPending", true).apply(); inTrade = false }
         ocr.close()
-        if (::wm.isInitialized) { for (v in listOf(panel, bubble, fx, calib, resultView)) runCatching { wm.removeView(v) } }
+        if (::wm.isInitialized) { for (v in listOf(panel, bubble, hint, fx, calib, resultView)) runCatching { wm.removeView(v) } }
         runCatching { vd?.release() }; runCatching { reader?.close() }; runCatching { proj?.stop() }; proj = null
         super.onDestroy()
     }
