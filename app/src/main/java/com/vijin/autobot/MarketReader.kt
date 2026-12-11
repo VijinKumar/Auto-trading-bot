@@ -4,6 +4,7 @@ data class MarketContext(val broker:String,val asset:String,val frame:Int,val ex
 object MarketReader {
     @Volatile var debug = ""
     @Volatile var why = ""
+    @Volatile var closeSec = -1
     private val unit=Regex("""(?i)(?<![A-Z0-9])(?:([SMH])\s*(\d{1,3})|(\d{1,3})\s*(sec(?:onds?)?|min(?:utes?)?|hours?|[smh]))(?![A-Z0-9])""")
     private fun duration(s:String,hm:Boolean=false):Int? {
         val clock=Regex("""^\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$""").matchEntire(s)
@@ -21,7 +22,7 @@ object MarketReader {
     fun parse(lines:List<String>):MarketContext? {
         val clean=lines.map{it.trim()}.filter{it.isNotEmpty()}
         val text=clean.joinToString("\n")
-        why=""
+        why=""; closeSec=-1
         fun has(re:String)=Regex("(?i)"+re).containsMatchIn(text)
         val q=has("""\bquotex\b|\bqxbroker\b""")
         val p=has("""\bpocket\s*option\b""")
@@ -47,6 +48,16 @@ object MarketReader {
         val rawExp=field(Regex("""(?i)^(?:trade\s*)?(?:expir(?:ation|y)|duration|timer|time)\b"""))?:0
         val expiry=if(rawExp in 5..3600) rawExp else 0
         val fr=if(frame in 5..3600) frame else 0
+        if(expiry==0){
+            val tl=Regex("""(?i)^time\b(?!\s*frame)""")
+            val vals=clean.mapIndexedNotNull{i,line->
+                val m=tl.find(line)?:return@mapIndexedNotNull null
+                val tail=line.substring(m.range.last+1).trim(' ',':','-')
+                val v=if(tail.isBlank())(clean.getOrNull(i+1)?:"") else tail
+                Regex("""^\s*(\d{1,2}):(\d{2})\s*$""").matchEntire(v)?.let{c->val a=c.groupValues[1].toInt();val b=c.groupValues[2].toInt();if(a<24&&b<60)a*3600+b*60 else null}
+            }.distinct()
+            closeSec=vals.singleOrNull()?:-1
+        }
         return MarketContext(broker,assets.single(),fr,expiry)
     }
 }

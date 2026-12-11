@@ -6,8 +6,8 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-data class Candle(val bull: Boolean, val top: Int, val bottom: Int)
-data class Signal(val call: Boolean, val score: Int, val closeY: Int)
+data class Candle(val bull: Boolean, val top: Int, val bottom: Int, val x: Int = 0)
+data class Signal(val call: Boolean, val score: Int, val closeY: Int, val pitch: Double = 0.0)
 
 /** Reads candle colours from a screenshot of the chart area. The score is a heuristic, NOT a win probability. */
 object ChartAnalyzer {
@@ -42,7 +42,7 @@ object ChartAnalyzer {
                     for (xx in x..e) { val p = px[o + xx]; if (if (t == 1) bull(p) else bear(p)) c++ }
                     if (c >= cw * 0.6) { if (top < 0) top = y; bot = y }
                 }
-                if (top >= 0) candles.add(Candle(t == 1, top, bot))
+                if (top >= 0) candles.add(Candle(t == 1, top, bot, (x + e) / 2))
             }
             x = e + 1
         }
@@ -56,6 +56,8 @@ object ChartAnalyzer {
         val m = l.takeLast(4).sumOf { (if (it.bull) 1.0 else -1.0) * max(1, it.bottom - it.top) } / avg
         val agree = (m > 0) == last.bull
         val score = (50 + streak * 8 + (if (agree) min(15.0, abs(m) * 5) else -10.0)).toInt().coerceIn(40, 99)
-        return Signal(last.bull, score, if (last.bull) last.top else last.bottom)
+        val gaps = candles.map { it.x }.zipWithNext { a, b -> (b - a).toDouble() }.sorted()
+        val pitch = if (gaps.size >= 3) gaps[gaps.size / 2] else 0.0
+        return Signal(last.bull, score, if (last.bull) last.top else last.bottom, pitch)
     }
 }

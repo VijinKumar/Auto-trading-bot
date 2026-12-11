@@ -79,6 +79,9 @@ class OverlayService : Service() {
     private var tintMode = -1
     private var acct = ""
     private var lastMarketAt = 0L
+    private var brokerOffMin = Int.MIN_VALUE
+    private val frameVotes = ArrayDeque<Int>()
+    private var frameAuto = 0
     private var preScore = 0
     private var confirming = false
     private var lastControlY: Int? = null
@@ -251,6 +254,7 @@ class OverlayService : Service() {
             var utcMs = (capturedWall / day) * day + (secs - offMin * 60) * 1000L
             utcMs += Math.round((capturedWall - utcMs).toDouble() / day) * day
             val off = utcMs + 500 - capturedWall
+            brokerOffMin = offMin
             if (abs(off) < 60_000) { offsets.addLast(off); if (offsets.size > 9) offsets.removeFirst(); brokerOffset = offsets.sorted()[offsets.size / 2] }
         }
         val ctx = MarketReader.parse(lines)
@@ -278,6 +282,7 @@ class OverlayService : Service() {
             return
         }
         lastSig = sig; lastSigAt = now
+        learnFrame(sig, visible)
         ring.score = sig.score
         val col = if (sig.call) green else red
         ring.accent = col; bar.color = col
@@ -427,8 +432,51 @@ class OverlayService : Service() {
 
     // ---------- trade flow ----------
     private fun brokerNow() = System.currentTimeMillis() + brokerOffset
-    private fun expOf(ctx: MarketContext) = if (ctx.expiry > 0) ctx.expiry else prefs.getInt("tf", 0).let { if (it > 0) it else 15 }
-    private fun tfOf(ctx: MarketContext) = if (ctx.frame > 0) ctx.frame else prefs.getInt("tf", 0).let { if (it > 0) it else expOf(ctx) }
+    private fun remainingToClose(): Int? {
+        val c = MarketReader.closeSec
+        if (c < 0 || brokerOffMin == Int.MIN_VALUE) return null
+        val nowSec = (((brokerNow() / 1000) + brokerOffMin * 60L) % 86400 + 86400) % 86400
+        var r = (c - nowSec).toInt(); if (r < 0) r += 86400
+        return if (r in 2..43200) r else null
+    }
+    private fun autoTf() = prefs.getInt("tf", 0).let { if (it > 0) it else if (frameAuto > 0) frameAuto else 0 }
+    private fun expOf(ctx: MarketContext) = if (ctx.expiry > 0) ctx.expiry else (remainingToClose() ?: autoTf().let { if (it > 0) it else 15 })
+    private fun tfOf(ctx: MarketContext) = if (ctx.frame > 0) ctx.frame else autoTf().let { if (it > 0) it else if (ctx.expiry > 0) ctx.expiry else 60 }
+    private fun frameLabel(s: Int) = if (s < 60) "S$s" else if (s < 3600) "M${s / 60}" else "H${s / 3600}"
+
+    private fun axisPxPerMin(visible: List<Text.Line>, rect: Rect): Double? {
+        val re = Regex("""^\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$""")
+        val raw = visible.mapNotNull { ln ->
+            val bb = ln.boundingBox ?: return@mapNotNull null
+            if (bb.top < rect.bottom - 150 || bb.top > rect.bottom + 120) return@mapNotNull null
+            val m = re.matchEntire(ln.text.trim()) ?: return@mapNotNull null
+            val hh = m.groupValues[1].toInt(); val mi = m.groupValues[2].toInt()
+            if (hh > 23 || mi > 59) return@mapNotNull null
+            Triple(bb.centerX(), bb.top, hh * 60.0 + mi + (m.groupValues[3].toIntOrNull() ?: 0) / 60.0)
+        }
+        if (raw.size < 2) return null
+        val medTop = raw.map { it.second }.sorted()[raw.size / 2]
+        val labs = raw.filter { abs(it.second - medTop) < 30 }.sortedBy { it.first }
+        val rates = ArrayList<Double>()
+        for (i in 1 until labs.size) {
+            var dm = labs[i].third - labs[i - 1].third; if (dm < 0) dm += 1440.0
+            val dx = labs[i].first - labs[i - 1].first
+            if (dm > 0.01 && dm <= 720 && dx > 20) rates.add(dx / dm)
+        }
+        if (rates.isEmpty()) return null
+        rates.sort(); return rates[rates.size / 2]
+    }
+
+    private fun learnFrame(sig: Signal, visible: List<Text.Line>) {
+        val r = chartRegion ?: return
+        if (sig.pitch <= 0.0) return
+        val ppm = axisPxPerMin(visible, r) ?: return
+        val sec = sig.pitch / ppm * 60.0
+        val best = intArrayOf(5, 10, 15, 30, 60, 120, 180, 300, 600, 900, 1800, 3600).minByOrNull { abs(Math.log(sec / it)) } ?: return
+        if (abs(Math.log(sec / best)) > 0.25) return
+        frameVotes.addLast(best); if (frameVotes.size > 7) frameVotes.removeFirst()
+        frameAuto = frameVotes.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: best
+    }
     private fun minScore() = prefs.getInt("minScore", 80).coerceIn(70, 100)
 
     private fun autoBlocker(sig: Signal): String? {
@@ -543,7 +591,11 @@ class OverlayService : Service() {
         tvPair.setTextColor(if (otc) Color.parseColor("#FFB74D") else Color.WHITE)
         tvOtc.visibility = View.GONE
         tvBadge.visibility = View.GONE
-        tvTf.text = m?.let { (if (it.expiry > 0) durShort(it.expiry) else "—") + (if (otc) " · OTC" else "") } ?: ""
+        tvTf.text = m?.let { mm ->
+            val tfv = if (mm.frame > 0) mm.frame else autoTf()
+            val trade = if (mm.expiry > 0) durShort(mm.expiry) else if (MarketReader.closeSec >= 0) "→" + "%02d:%02d".format(MarketReader.closeSec / 3600, MarketReader.closeSec % 3600 / 60) else "—"
+            (if (tfv > 0) frameLabel(tfv) else "M?") + " · " + trade + (if (otc) " · OTC" else "")
+        } ?: ""
         if (!armed && !inTrade) tvStart.text = if (MarketReader.debug.isEmpty()) "" else "OCR: " + MarketReader.debug
     }
 
