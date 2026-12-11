@@ -78,6 +78,7 @@ class OverlayService : Service() {
     private var buyPt: Point? = null; private var sellPt: Point? = null; private var demoShown = false
     private var tintMode = -1
     private var acct = ""
+    private var lastMarketAt = 0L
     private var preScore = 0
     private var confirming = false
     private var lastControlY: Int? = null
@@ -221,7 +222,7 @@ class OverlayService : Service() {
         }
         busy = true
         ocr.process(InputImage.fromBitmap(bmp, 0))
-            .addOnSuccessListener { rec -> onOcr(rec, bmp, capturedAt, capturedWall) }
+            .addOnSuccessListener { rec -> try { onOcr(rec, bmp, capturedAt, capturedWall) } catch (e: Exception) { tvStatus.text = "ERR: ${e.javaClass.simpleName} ${e.message}" } }
             .addOnFailureListener { candidate = null; confirmations = 0; market = null; tvStatus.text = "OCR unavailable"; if (inTrade && SystemClock.elapsedRealtime() >= tradeEnd + 6000) settle(2, null, null) }
             .addOnCompleteListener { bmp.recycle(); busy = false }
     }
@@ -256,9 +257,11 @@ class OverlayService : Service() {
         val controlY = visible.filter { Regex("(?i)timer|investment|pending trade|payout").containsMatchIn(it.text) }.mapNotNull { it.boundingBox?.top }.filter { it > bmp.height * .45 }.minOrNull()
         if (controlY != null) lastControlY = controlY
         val now = SystemClock.elapsedRealtime()
-        if (now - capturedAt > 2500) { candidate = null; confirmations = 0; return }
+        if (now - capturedAt > 6000) { candidate = null; confirmations = 0; return }
         if (ctx != null && ctx == candidate) confirmations++ else { candidate = ctx; confirmations = if (ctx == null) 0 else 1 }
-        market = if (confirmations >= 2) ctx else null
+        val okCtx = if (confirmations >= 2) ctx else null
+        if (okCtx != null) { market = okCtx; lastMarketAt = now }
+        else if (market == null || now - lastMarketAt >= 5000 || (ctx != null && ctx != market)) market = null
         showMarket()
         if (hs != H.READ) updateSelPt(visible, bmp)
         if (hs != H.NONE && scanning && !inTrade) { huntStep(visible, bmp, controlY, now); return }
@@ -271,7 +274,7 @@ class OverlayService : Service() {
         if (sig == null || mk == null) {
             ring.score = 0; setPill("WAIT", Color.LTGRAY)
             if (armed && !confirming) disarm("Market lost - rescanning")
-            tvStatus.text = if (mk == null) "Reading pair / timer…" else "Searching candle area…"
+            tvStatus.text = if (mk == null) "No market · ${MarketReader.why}" else "Searching candle area…"
             return
         }
         lastSig = sig; lastSigAt = now
