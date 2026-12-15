@@ -94,6 +94,8 @@ class OverlayService : Service() {
     private lateinit var tvDots: TextView
     private lateinit var rateBar: BarView
     private lateinit var tvStop: TextView
+    private lateinit var volBars: VolBarsView
+    private lateinit var tvSetup: TextView
     private var pillAnim = false
     private var profit = 0.0
     private var curSym = ""
@@ -312,13 +314,15 @@ class OverlayService : Service() {
         val mk = market
         val sig = if (mk != null) chart(bmp, controlY) else null
         if (sig == null || mk == null) {
-            ring.score = 0; setPill("WAIT", Color.LTGRAY)
+            ring.score = 0; setPill("WAIT", Color.LTGRAY); volBars.set(emptyList(), emptyList())
             if (armed && !confirming) disarm("Market lost - rescanning")
             tvStatus.text = if (mk == null) "No market · ${MarketReader.why}" else "Searching candle area…"
             return
         }
         lastSig = sig; lastSigAt = now
         learnFrame(sig, visible)
+        volBars.set(sig.vols, sig.dirs)
+        tvSetup.text = (if (sig.setup.isEmpty()) "no setup · bias" else sig.setup) + (if (sig.call) " ▲" else " ▼")
         ring.score = sig.score
         val col = if (sig.call) green else red
         ring.accent = col; bar.color = col
@@ -901,6 +905,13 @@ class OverlayService : Service() {
         root.addView(head)
         root.addView(statsBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         root.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        volBars = VolBarsView(this)
+        tvSetup = tv(10f, Color.LTGRAY, true).apply { text = "CWRV · reading last 3-4 candles"; isSingleLine = true; ellipsize = TextUtils.TruncateAt.END }
+        val cwRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(4), dp(8), dp(4), 0) }
+        cwRow.addView(tv(9f, Color.parseColor("#E0A8FF"), true).apply { text = "CWRV VOL"; setPadding(0, 0, dp(8), 0) })
+        cwRow.addView(volBars, LinearLayout.LayoutParams(dp(64), dp(26)))
+        cwRow.addView(tvSetup, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(8) })
+        root.addView(cwRow)
         root.addView(bar, LinearLayout.LayoutParams(-1, dp(5)).apply { topMargin = dp(8); bottomMargin = dp(4) })
         root.addView(r3); root.addView(r4)
         val cb = CheckBox(this).apply {

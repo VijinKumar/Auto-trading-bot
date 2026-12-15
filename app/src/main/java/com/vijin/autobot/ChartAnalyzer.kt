@@ -6,8 +6,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-data class Candle(val bull: Boolean, val top: Int, val bottom: Int, val x: Int = 0)
-data class Signal(val call: Boolean, val score: Int, val closeY: Int, val pitch: Double = 0.0)
+data class Signal(val call: Boolean, val score: Int, val closeY: Int, val pitch: Double = 0.0, val setup: String = "", val vols: List<Float> = emptyList(), val dirs: List<Boolean> = emptyList())
 
 /** Reads candle colours from a screenshot of the chart area. The score is a heuristic, NOT a win probability. */
 object ChartAnalyzer {
@@ -42,22 +41,26 @@ object ChartAnalyzer {
                     for (xx in x..e) { val p = px[o + xx]; if (if (t == 1) bull(p) else bear(p)) c++ }
                     if (c >= cw * 0.6) { if (top < 0) top = y; bot = y }
                 }
-                if (top >= 0) candles.add(Candle(t == 1, top, bot, (x + e) / 2))
+                if (top >= 0) {
+                    val cx = (x + e) / 2
+                    fun colored(py: Int): Boolean {
+                        for (xx in cx - 1..cx + 1) if (xx in 0 until w) { val p = px[py * w + xx]; if (if (t == 1) bull(p) else bear(p)) return true }
+                        return false
+                    }
+                    var wt = top; var gap = 0; var yy = top - 1
+                    while (yy >= 0 && gap <= 2) { if (colored(yy)) { wt = yy; gap = 0 } else gap++; yy-- }
+                    var wb = bot; gap = 0; yy = bot + 1
+                    while (yy < h && gap <= 2) { if (colored(yy)) { wb = yy; gap = 0 } else gap++; yy++ }
+                    candles.add(Candle(t == 1, top, bot, cx, wt, wb))
+                }
             }
             x = e + 1
         }
         if (candles.size < 3) return null
-        val l = candles.takeLast(5)
-        val last = l.last()
-        var streak = 0
-        for (c in l.asReversed()) { if (c.bull == last.bull) streak++ else break }
-        streak = min(streak, 4)
-        val avg = l.map { max(1, it.bottom - it.top) }.average()
-        val m = l.takeLast(4).sumOf { (if (it.bull) 1.0 else -1.0) * max(1, it.bottom - it.top) } / avg
-        val agree = (m > 0) == last.bull
-        val score = (50 + streak * 8 + (if (agree) min(15.0, abs(m) * 5) else -10.0)).toInt().coerceIn(40, 99)
+        val last = candles.last()
+        val cw = CwrvEngine.evaluate(candles.takeLast(4))
         val gaps = candles.map { it.x }.zipWithNext { a, b -> (b - a).toDouble() }.sorted()
         val pitch = if (gaps.size >= 3) gaps[gaps.size / 2] else 0.0
-        return Signal(last.bull, score, if (last.bull) last.top else last.bottom, pitch)
+        return Signal(cw.call, cw.score, if (last.bull) last.top else last.bottom, pitch, cw.setup, cw.vols, cw.dirs)
     }
 }

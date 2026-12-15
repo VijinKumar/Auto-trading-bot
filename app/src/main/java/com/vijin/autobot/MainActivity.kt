@@ -119,7 +119,7 @@ class MainActivity : Activity() {
         val logo = ImageView(this).apply { setImageResource(R.drawable.eagle_logo); scaleType = ImageView.ScaleType.FIT_CENTER }
         head.addView(logo, LinearLayout.LayoutParams(dp(64), dp(64)))
         val tcol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
-        tcol.addView(txt("AutoBot Pro", 24f, Color.WHITE, true)); tcol.addView(txt("V3.4 · Quotex & Pocket Option scanner", 11f, Color.GRAY))
+        tcol.addView(txt("AutoBot Pro", 24f, Color.WHITE, true)); tcol.addView(txt("V3.5 · Quotex & Pocket Option scanner", 11f, Color.GRAY))
         head.addView(tcol, LinearLayout.LayoutParams(0, -2, 1f))
         modeChip = txt("", 11f, accent, true).apply { setPadding(dp(10), dp(5), dp(10), dp(5)) }
         head.addView(modeChip); refreshChip()
@@ -167,6 +167,7 @@ class MainActivity : Activity() {
 
         // strategy
         val st = box(root, "STRATEGY")
+        st.addView(txt("Engine: CWRV. Reads the wicks and bodies of the last 3-4 candles and builds its own volume from candle range and body. Trades only on a named setup.", 11f, Color.GRAY))
         val minScore = prefs.getInt("minScore", 80).coerceIn(70, 100)
         val scoreRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(10), 0, 0) }
         val scoreVal = txt("$minScore", 16f, Color.WHITE, true)

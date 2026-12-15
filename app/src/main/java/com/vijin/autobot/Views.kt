@@ -86,3 +86,24 @@ class ScanFxView(c: Context) : View(c) {
         p.clearShadowLayer(); p.alpha = 255; p.letterSpacing = 0f
     }
 }
+
+/** Tiny bar chart of the synthetic CWRV volume of the last 3-4 candles (green = bull candle, red = bear). */
+class VolBarsView(c: Context) : View(c) {
+    private var vols: List<Float> = emptyList()
+    private var dirs: List<Boolean> = emptyList()
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    fun set(v: List<Float>, d: List<Boolean>) { vols = v; dirs = d; invalidate() }
+    override fun onDraw(cv: Canvas) {
+        val n = vols.size
+        if (n == 0) { p.color = Color.parseColor("#33FFFFFF"); cv.drawRoundRect(0f, height - 3f, width.toFloat(), height.toFloat(), 3f, 3f, p); return }
+        val mx = (vols.maxOrNull() ?: 0.01f).coerceAtLeast(0.01f)
+        val gap = width * 0.08f
+        val bw = (width - gap * (n - 1)) / n
+        for (i in 0 until n) {
+            val hgt = height * (0.18f + 0.82f * vols[i] / mx)
+            val l = i * (bw + gap)
+            p.color = if (dirs[i]) Color.parseColor("#3DDC84") else Color.parseColor("#FF4D6D")
+            cv.drawRoundRect(l, height - hgt, l + bw, height.toFloat(), 4f, 4f, p)
+        }
+    }
+}
